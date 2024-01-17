@@ -50,6 +50,8 @@ znapzend (0.23.4) unstable; urgency=medium
     (default `58` for `dst`, as it was hard-coded since at least 2014,
     adding `+2` more to `src` datasets), to speed up developer testing
     iterations; updated the README.md with suggestions #691 -- @jimklimov
+  * Fixed `checkBackupSets()` to not assign `undef` to `src_mbuffer`,
+    but fall back to `off` (fix for #629) #692 -- @jimklimov
   * Revised `.gitignore` files, `Makefile.am` and Git tracked content
     to drop files (re-)generated during build from Git and so simplify
     life for developers; those generated files are directly added to
