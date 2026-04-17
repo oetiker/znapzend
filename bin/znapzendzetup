@@ -207,11 +207,12 @@ sub main {
     for ($mainOpt){
 
     /^create$/ && do {
-        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(recursive|r donotask mbuffer=s mbuffersize=s mbufferparam=s),
+        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(recursive|r synczbe donotask mbuffer=s mbuffersize=s mbufferparam=s),
             qw(tsformat=s pre-snap-command=s post-snap-command=s send-delay=i))) or exit 1;
 
         $cfg{enabled}       = 'on';
         $cfg{recursive}     = $opts->{recursive}            ? 'on' : 'off';
+        $cfg{synczbe}       = $opts->{synczbe}              ? 'on' : 'off';
         $cfg{mbuffer}       = $opts->{mbuffer}             || 'off';
         $cfg{mbuffer_size}  = $opts->{mbuffersize}         || '1G';
         # Only store mbuffer_param when actually given - an empty value is the
@@ -321,13 +322,15 @@ sub main {
             last;
         }
 
-        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(donotask recursive=s mbuffer=s mbuffersize=s mbufferparam=s),
+        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(donotask recursive=s synczbe=s mbuffer=s mbuffersize=s mbufferparam=s),
             qw(tsformat=s pre-snap-command=s post-snap-command=s send-delay=i))) or exit 1;
 
         my $backupSet = parseArguments(\@ARGV);
 
         $backupSet->{recursive}     = $opts->{recursive}
             if $opts->{recursive} && $opts->{recursive} =~ /^(?:on|off)$/;
+        $backupSet->{synczbe}       = $opts->{synczbe}
+            if $opts->{synczbe} && $opts->{synczbe} =~ /^(?:on|off)$/;
         $backupSet->{mbuffer}       = $opts->{mbuffer}             if $opts->{mbuffer};
         $backupSet->{mbuffer_size}  = $opts->{mbuffersize}         if $opts->{mbuffersize};
         $backupSet->{mbuffer_param} = $opts->{mbufferparam}        if defined $opts->{mbufferparam};
@@ -624,7 +627,8 @@ following:
 
 and where 'command' and its unique options is one of the following:
 
-    create  [--recursive] [--mbuffer=<path>[:<port>]] [--mbuffersize=<size>] \
+    create  [--recursive] [--synczbe] \
+            [--mbuffer=<path>[:<port>]] [--mbuffersize=<size>] \
             [--mbufferparam=<args>] \
             [--pre-snap-command=<command>] \
             [--post-snap-command=<command>] \
@@ -646,7 +650,7 @@ and where 'command' and its unique options is one of the following:
 
     delete  [--dst=key] <src_dataset>
 
-    edit    [--recursive=on|off] \
+    edit    [--recursive=on|off] [--synczbe=on|off]  \
             [--mbuffer=<path>[:<port>]|off] [--mbuffersize=<size>] \
             [--mbufferparam=<args>] \
             [--pre-snap-command=<command>|off] \
@@ -786,6 +790,19 @@ and then those for excluded datasets removed before sending increments
 to the destination). For example, this can be useful to recursively
 backup all home directories starting from B<rpool/export/home> and then
 avoid backing up locations like a certain user's B<.ccache> directory.
+
+An interesting niche option is B<synczbe>, useful for datasets (or trees
+thereof) with operating environments -- main system, containers, maybe
+virtual machine disks. As those environments are upgraded over time,
+many OS workflows are prepared to B<zfs clone> an existing filesystem
+tree, install packages or apply patches into the clone, and B<zfs promote>
+it to become the new state of the file system (and the new "owner" of the
+snapshot and clone history) to reboot into. The B<synczbe> option allows
+znapzend to align with such workflow by applying equivalent operations
+to clone and promote datasets on the backup destination. It implies that
+B<sendIntermediate> logic is always enabled for these datasets, because
+the snapshot naming patterns of OS tools should not match those created
+and automatically removed by B<znapzend> for usual iterative operations.
 
 =over
 

@@ -960,6 +960,7 @@ my $sendRecvCleanup = sub {
                                                 $backupSet->{"dst_$key" . '_mbuffer'}, $backupSet->{"dst_$key" . '_mbuffer_size'},
                                                 $backupSet->{snapSendFilter}, $lastSnapshotToSee,
                                                 ( $backupSet->{"dst_$key" . '_justCreated'} ? 1 : ($doPromote > 1 ? $doPromote : undef ) ),
+                                                'off',
                                                 $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'}
                                             );
                                     } else {
@@ -991,6 +992,7 @@ my $sendRecvCleanup = sub {
                         $backupSet->{"dst_$key" . '_mbuffer'}, $backupSet->{"dst_$key" . '_mbuffer_size'},
                         $backupSet->{snapSendFilter}, undef,
                         ( $backupSet->{"dst_$key" . '_justCreated'} ? 1 : undef ),
+                        $backupSet->{synczbe},
                         $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'}
                         );
                 };
@@ -1519,49 +1521,49 @@ $sendWorker = sub {
     # queued behind this one would stall. The $slotReleased guard keeps this
     # safe if the asynchronous 'error' event also fires for the same failure.
     eval {
-        my $subprocess = Mojo::IOLoop::Subprocess->new;
-        $subprocess->run(
-            #send/receive worker
-            sub {
-                return $sendRecvCleanup->($self, $backupSet, $timeStamp);
-            },
-            #send/receive worker callback
-            sub {
-                my ($subprocess, $err) = @_;
+    my $subprocess = Mojo::IOLoop::Subprocess->new;
+    $subprocess->run(
+        #send/receive worker
+        sub {
+            return $sendRecvCleanup->($self, $backupSet, $timeStamp);
+        },
+        #send/receive worker callback
+        sub {
+            my ($subprocess, $err) = @_;
 
-                $self->zLog->warn('send/receive for ' . $backupSet->{src}
-                    . ' failed: ' . $err) if $err;
+            $self->zLog->warn('send/receive for ' . $backupSet->{src}
+                . ' failed: ' . $err) if $err;
 
-                $self->zLog->debug('send/receive worker for ' . $backupSet->{src}
-                    . " done ($backupSet->{send_pid})");
-                #send/receive process finished, clear pid from backup set
-                $backupSet->{send_pid} = 0;
+            $self->zLog->debug('send/receive worker for ' . $backupSet->{src}
+                . " done ($backupSet->{send_pid})");
+            #send/receive process finished, clear pid from backup set
+            $backupSet->{send_pid} = 0;
 
                 $releaseSlot->();
-            }
-        );
+        }
+    );
 
-        #spawn event
-        $subprocess->on(
-            spawn => sub {
-                my ($subprocess) = @_;
-                my $pid = $subprocess->pid;
+    #spawn event
+    $subprocess->on(
+        spawn => sub {
+            my ($subprocess) = @_;
+            my $pid = $subprocess->pid;
 
-                $self->zLog->debug('send/receive worker for ' . $backupSet->{src}
-                    . " spawned ($pid)");
-                $backupSet->{send_pid} = $pid;
-            }
-        );
+            $self->zLog->debug('send/receive worker for ' . $backupSet->{src}
+                . " spawned ($pid)");
+            $backupSet->{send_pid} = $pid;
+        }
+    );
 
-        #error event
-        $subprocess->on(
-            error => sub {
-                my ($subprocess, $err) = @_;
+    #error event
+    $subprocess->on(
+        error => sub {
+            my ($subprocess, $err) = @_;
 
-                $self->zLog->warn($err) if !$self->terminate;
+            $self->zLog->warn($err) if !$self->terminate;
                 $releaseSlot->();
-            }
-        );
+        }
+    );
 
         1;
     } or do {
