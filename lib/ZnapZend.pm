@@ -80,7 +80,7 @@ has zZfs => sub {
         rootExec => $self->rootExec, zfsGetType => $self->zfsGetType,
         zLog => $self->zLog, compressed => $self->compressed,
         sendRaw => $self->sendRaw, forbidDestRollback => $self->forbidDestRollback,
-        getDstDataSetForSrcDataSet => $self->getDstDataSetForSrcDataSet);
+        getDstDataSetForSrcDataSet => sub { my ($s, $d, $c) = @_; return $self->getDstDataSetForSrcDataSet($s, $d, $c); });
 };
 
 has zTime => sub { ZnapZend::Time->new(timeWarp=>shift->timeWarp) };
@@ -134,7 +134,7 @@ has getDstDataSetForSrcDataSetInBackupSet => sub {
     # FIXME? Bail if unexpected pattern?
     my ($key) = $dst =~ /dst_([^_]+)$/;
 
-    if ($backupSet->{src} ne $srcDataSet && $backupSet->{src} !~ /^\Q$srcDataSet\/\E/) {
+    if ($backupSet->{src} ne $srcDataSet && $srcDataSet !~ /^\Q$backupSet->{src}\/\E/) {
         # Wrong backupSet: starts at some other src
         return undef;
     }
@@ -960,7 +960,7 @@ my $sendRecvCleanup = sub {
                                                 $backupSet->{"dst_$key" . '_mbuffer'}, $backupSet->{"dst_$key" . '_mbuffer_size'},
                                                 $backupSet->{snapSendFilter}, $lastSnapshotToSee,
                                                 ( $backupSet->{"dst_$key" . '_justCreated'} ? 1 : ($doPromote > 1 ? $doPromote : undef ) ),
-                                                'off',
+                                                $backupSet->{synczbe},
                                                 $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'}
                                             );
                                     } else {
