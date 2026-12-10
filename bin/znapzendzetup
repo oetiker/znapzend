@@ -803,6 +803,72 @@ to clone and promote datasets on the backup destination. It implies that
 B<sendIntermediate> logic is always enabled for these datasets, because
 the snapshot naming patterns of OS tools should not match those created
 and automatically removed by B<znapzend> for usual iterative operations.
+Such snapshots are sent to the destination, but are not removed by the
+retention policy of B<znapzend> (it only handles names matching its own
+patterns).
+
+In detail, for datasets with B<synczbe=on> znapzend will (see also
+B<contrib/synczbe> script in the source code for a manual variant):
+
+=over
+
+=item *
+
+If the source dataset is a clone and there is no common snapshot with the
+destination, use the origin snapshot of the clone as the starting point,
+find its copy on the destination and B<zfs clone> it there, then send the
+increment. If the source is the new history owner (it was promoted) and
+the destination dataset is absent (or is still a clone), the dataset on
+the destination is also promoted.
+
+=item *
+
+If the destination has a single history owner dataset (not a clone) next
+to the missing destination of the current dataset, and on the source that
+older dataset is a clone of the current one (the usual result of a clone
+followed by promotion), then it is cloned from the origin snapshot and
+promoted on the destination under the new name, so that the histories on
+the source and the destination are owned by same-named datasets. If the
+origin snapshot is not available on that destination dataset, it is
+renamed instead.
+
+=item *
+
+If a destination dataset exists but is standalone (it has no origin, e.g.
+it was auto-created by an earlier backup) while the source is a clone of
+a snapshot that is available on the destination, the old destination is
+renamed to B<.bak> (and is not destroyed, it is up to you to remove it
+when no longer needed) and a destination clone is made and updated in its
+place. If this fails, the old dataset is renamed back.
+
+=item *
+
+If the source dataset is a fresh clone that has no snapshots yet, a seed
+snapshot named like B<znapzend-synczbe-YYYY-MM-DDTHH:MM:SSZ> is created
+to be sent (it is not removed by retention policy of znapzend).
+
+=item *
+
+If the B<zoned> property is enabled on the destination dataset or its
+parent (e.g. a zone root on illumos), it is disabled for the duration of
+the clone, rename, promote and receive operations (which could fail
+otherwise) and then restored to the original value or inheritance, also
+if the operation fails or znapzend is interrupted.
+
+=item *
+
+In a recursive backup set, datasets which are origins of clones are
+processed first, so the origin snapshots are on the destination when the
+clones are handled. If an origin is not on the destination yet, the
+clone is handled during a later run.
+
+=back
+
+Known limitations: the clone relationships are only synchronized for the
+top dataset of each environment (such as I<rpool/ROOT/zbe-N>), and its
+child datasets (if any) are not cloned separately on the destination, so
+environments with children are not reliably supported. Datasets with
+B<synczbe=off> (the default) are processed as without this option.
 
 =over
 

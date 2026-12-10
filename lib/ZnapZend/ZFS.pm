@@ -175,6 +175,154 @@ my $scrubZpool = sub {
     return 1;
 };
 
+# synczbe=on helpers: temporarily disarm the "zoned" property (illumos zone
+# roots) of a destination dataset (and its parent) which blocks cloning,
+# promotion, renaming and receiving there, then restore it as it was.
+# Pending restorations are tracked in this hash so that they can be done
+# even if we get interrupted (END block and signal handlers below); keys
+# are "remote\0dataset", values are hashes with the details to restore.
+my %zonedPending;
+my $zonedSignalsHooked = 0;
+
+# Runs a "zfs ..." command (array ref) here or on a remote, honoring noaction
+my $runZfsCmd = sub {
+    my $self = shift;
+    my $remote = shift;
+    my $cmd = shift;
+    my $errMsg = shift;
+
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, 'zfs', @$cmd]);
+    print STDERR '# ' . ($self->noaction ? "WOULD # " : "" ) . join(' ', @ssh) . "\n" if $self->debug;
+    return 1 if $self->noaction;
+    system(@ssh) == 0 or Mojo::Exception->throw($errMsg);
+    return 1;
+};
+
+# Returns (value, source) of "zoned" property, or an empty list if unknown
+my $zonedGet = sub {
+    my $self = shift;
+    my $remote = shift;
+    my $dataSet = shift;
+
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs get -H -o), q(value,source), q(zoned), $dataSet]);
+    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
+    open my $fh, '-|', @ssh or return ();
+    my $line = <$fh>;
+    close $fh;
+    return () if !defined($line);
+    chomp $line;
+    my ($value, $source) = split /\s+/, $line, 2;
+    return () if !defined($value) || !defined($source);
+    # Source may be e.g. "inherited from pool/x"
+    $source =~ s/\s.*$//;
+    return ($value, $source);
+};
+
+my $zonedRearm = sub {
+    my $self = shift;
+
+    # Be careful not to be interrupted by user while restoring the state
+    local $SIG{INT} = 'IGNORE';
+
+    for my $key (sort keys %zonedPending) {
+        my $e = delete $zonedPending{$key};
+        my $obj = $e->{self};
+        my @cmd;
+        if ($e->{source} eq 'local') {
+            @cmd = ('set', 'zoned=' . $e->{value}, $e->{dataSet});
+        } elsif ($e->{source} eq 'inherited') {
+            @cmd = ('inherit', 'zoned', $e->{dataSet});
+        } else {
+            # Default or otherwise: nothing sensible to restore
+            next;
+        }
+        $obj->zLog->debug("synczbe: restoring 'zoned' property on $e->{dataSet}" . ($e->{remote} ? " on $e->{remote}" : '') . " (was $e->{source} $e->{value})");
+        eval { $obj->$runZfsCmd($e->{remote}, \@cmd, "ERROR: cannot restore 'zoned' property on $e->{dataSet}"); 1 }
+            or $obj->zLog->warn("WARNING: could not restore 'zoned' property on $e->{dataSet}: $@");
+    }
+    return 1;
+};
+
+# Last-resort restoration if we are interrupted or die with a disarmed dataset
+END {
+    for my $e (values %zonedPending) {
+        $e->{self}->$zonedRearm() if $e->{self};
+        last;
+    }
+}
+
+my $zonedHookSignals = sub {
+    return if $zonedSignalsHooked;
+    $zonedSignalsHooked = 1;
+    for my $sig (qw(INT TERM HUP)) {
+        my $old = $SIG{$sig};
+        $SIG{$sig} = sub {
+            for my $e (values %zonedPending) {
+                $e->{self}->$zonedRearm() if $e->{self};
+                last;
+            }
+            if (ref($old) eq 'CODE') {
+                $old->(@_);
+            } else {
+                $SIG{$sig} = 'DEFAULT';
+                kill $sig, $$;
+            }
+        };
+    }
+};
+
+# Turn "zoned" off for dataset (if on) and remember how to restore it
+my $zonedDisarmOne = sub {
+    my $self = shift;
+    my $remote = shift;
+    my $dataSet = shift;
+
+    my ($value, $source) = $self->$zonedGet($remote, $dataSet);
+    return 0 if !defined($value) || $value ne 'on';
+
+    $zonedHookSignals->();
+    $self->zLog->debug("synczbe: disarming 'zoned' property on $dataSet" . ($remote ? " on $remote" : ''));
+    $self->$runZfsCmd($remote, ['set', 'zoned=off', $dataSet], "ERROR: cannot disarm 'zoned' property on $dataSet");
+    $zonedPending{($remote // '') . "\0" . $dataSet} = {
+        self => $self, remote => $remote, dataSet => $dataSet,
+        source => $source, value => $value
+    } if !$self->noaction;
+    return 1;
+};
+
+# Disarm "zoned" for a destination dataset which may or may not exist yet,
+# so (re-)creating it is not blocked: the dataset itself if it exists and
+# is zoned, and then its parent if that remains in the way. If the dataset
+# is yet to be created, we need its parent not zoned.
+my $zonedDisarm = sub {
+    my $self = shift;
+    my $remote = shift;
+    my $dataSet = shift;
+
+    my ($parent) = $dataSet =~ /^(.*)\/[^\/]+$/;
+    my ($value) = $self->$zonedGet($remote, $dataSet);
+    if (defined($value)) {
+        # Exists
+        return if $value ne 'on';
+        $self->$zonedDisarmOne($remote, $parent) if defined($parent);
+        # Re-evaluate: maybe changing the parent was enough
+        $self->$zonedDisarmOne($remote, $dataSet);
+    } else {
+        $self->$zonedDisarmOne($remote, $parent) if defined($parent);
+    }
+    return;
+};
+
+# When a dataset is renamed (to a backup), it should not keep an "on" value
+# restored by us under its old name: forget it and let it inherit instead.
+my $zonedForget = sub {
+    my $self = shift;
+    my $remote = shift;
+    my $dataSet = shift;
+    # Returns true if there was something to forget
+    return defined(delete $zonedPending{($remote // '') . "\0" . $dataSet});
+};
+
 ### public methods ###
 sub dataSetExists {
     # Note: Despite the "dataset" in the name, this routine only asks about
@@ -226,6 +374,78 @@ sub getDataSetOrigin {
     chomp($origin) if $origin;
 
     return (defined($origin) && $origin ne '-') ? ($remote ? "$remote:" : '') . $origin : undef;
+}
+
+sub listDataSetOrigins {
+    # Returns a hash reference of direct children (and the parent itself) of
+    # the specified dataset, mapping dataset names (without remote host name)
+    # to their origin snapshots, or to undef for datasets which are not clones
+    # (e.g. are "history owners" in ZFS Boot Environments, see synczbe).
+    my $self = shift;
+    my $parent = shift;
+    my $remote;
+    my %origins;
+
+    return \%origins if !$parent;
+
+    ($remote, $parent) = $splitHostDataSet->($parent);
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs list -H -d1 -t), 'filesystem,volume', qw(-o), q(name,origin), q(-r), $parent]);
+
+    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
+    open my $fh, '-|', @ssh
+        or Mojo::Exception->throw('ERROR: cannot get dataset origins'
+            . ($remote ? " on $remote" : ''));
+
+    while (my $line = <$fh>) {
+        chomp $line;
+        my ($name, $origin) = split /\s+/, $line, 2;
+        next if !defined($name) || $name eq '';
+        $origins{$name} = (!defined($origin) || $origin eq '' || $origin eq '-') ? undef : $origin;
+    }
+    close $fh;
+
+    return \%origins;
+}
+
+sub sortDataSetsOriginsFirst {
+    # Takes an array reference of (local) dataset names, and returns a new
+    # array reference with the same names in an order such that a dataset
+    # which is a clone comes after the dataset it was cloned from, if both
+    # are in the list: "history owners" go first, so that clones can then
+    # be created on destination from origin snapshots already replicated
+    # (see synczbe). Otherwise the original order is preserved, as it is
+    # for datasets caught in a loop (should not happen).
+    my $self = shift;
+    my $list = shift;
+
+    my %origin; # dataset => dataset which it is cloned from
+    for my $ds (@$list) {
+        my $o = $self->getDataSetOrigin($ds);
+        next if !$o;
+        $o =~ s/@.*$//;
+        $origin{$ds} = $o if $o ne $ds;
+    }
+
+    my %pending = map { $_ => 1 } @$list;
+    my @sorted;
+    my $progress = 1;
+    while (scalar(%pending) && $progress) {
+        $progress = 0;
+        for my $ds (@$list) {
+            next if !$pending{$ds};
+            next if exists($origin{$ds}) && $pending{$origin{$ds}};
+            push @sorted, $ds;
+            delete $pending{$ds};
+            $progress = 1;
+        }
+    }
+
+    # Whatever remains (loops): keep original order
+    for my $ds (@$list) {
+        push @sorted, $ds if $pending{$ds};
+    }
+
+    return \@sorted;
 }
 
 sub snapshotExists {
@@ -714,6 +934,103 @@ sub sendRecvSnapshots {
         $dstName . '_synced',   1
         );
 
+    # synczbe=on: run a code block (which creates, renames, clones, promotes
+    # or receives a destination dataset) with "zoned" property of that
+    # destination (and its parent) disarmed, then restore it as it was
+    # (even if the block fails or we are interrupted).
+    my $zoned = sub {
+        my $code = shift;
+        return $code->() if $synczbe ne 'on';
+
+        $self->$zonedDisarm($remote, $dstDataSetPath);
+        my @res;
+        my $ok = eval { @res = $code->(); 1 };
+        my $err = $@;
+        $self->$zonedRearm();
+        die $err if !$ok;
+        return @res;
+    };
+
+    # If a standalone destination was moved away to be rebased as a clone (see
+    # below), but we failed to deliver the replacement, put the old one back
+    # (if there is no new dataset made meanwhile).
+    my $rebasedBackup;
+    my $rollbackRebase = sub {
+        return if !$rebasedBackup || $self->noaction;
+        return if $self->dataSetExists($dstDataSet);
+        $self->zLog->warn("sendRecvSnapshots(): synczbe=on: failed to rebase $dstDataSetPath, restoring it from $rebasedBackup");
+        eval {
+            $zoned->(sub {
+                $self->$runZfsCmd($remote, ['rename', $rebasedBackup, $dstDataSetPath],
+                    "ERROR: cannot rename $rebasedBackup back to $dstDataSetPath");
+            });
+            1;
+        } or $self->zLog->warn("WARNING: could not restore $dstDataSetPath from $rebasedBackup: $@");
+        undef $rebasedBackup;
+    };
+
+    # synczbe=on: find a snapshot on the destination which is equivalent to
+    # the origin snapshot of a source clone (the full name of which is passed
+    # as argument, e.g. "pool/ROOT/zbe-60@snap"), so that a destination clone
+    # can be made from it, or the source increment can be based on it.
+    # Returns the snapshot name on the destination, or undef.
+    my $findDstOriginSnap = sub {
+        my $srcOrigin = shift;
+
+        my $snapName = $srcOrigin;
+        $snapName =~ s/^.*\@//;
+        my $originDs = $srcOrigin;
+        $originDs =~ s/\@.*$//;
+
+        # The 'origin' property contains the full path on the *source*.
+        # If we are replicating src/A to dst/B, and src/A has origin src/P@s,
+        # in the simplest case we can expect dst/P@s to exist if we want to
+        # use it as an incremental base. But ZnapZend does not just know
+        # where the parent was replicated to, so try several likely places.
+        my @candidates;
+
+        # 1. Via getDstDataSetForSrcDataSet callback (configured backup sets)
+        if (my $cb = $self->getDstDataSetForSrcDataSet) {
+            my $mapped = eval { $cb->($originDs, $dstName) };
+            push @candidates, $mapped . '@' . $snapName if $mapped;
+        }
+
+        # 2. Sibling under the destination parent path
+        my ($dstParent) = $dstDataSetPath =~ /^(.*)\/[^\/]+$/;
+        my ($originBase) = $originDs =~ /([^\/]+)$/;
+        if (defined $dstParent && defined $originBase) {
+            push @candidates, ($remote ? "$remote:" : "") . $dstParent . '/' . $originBase . '@' . $snapName;
+        }
+
+        # 3. Same snapshot name on the destination dataset, or same full name
+        push @candidates, $dstDataSet . '@' . $snapName;
+        # (only meaningful for a remote: for a local destination this name
+        # is the source's own origin snapshot, not a copy on destination)
+        push @candidates, "$remote:" . $srcOrigin if $remote;
+
+        for my $cand (@candidates) {
+            return $cand if $self->snapshotExists($cand);
+        }
+        return undef;
+    };
+
+    # synczbe=on: a source dataset which was cloned (e.g. a fresh Boot
+    # Environment) and has no snapshots yet has nothing for us to send.
+    # Make one, so ZFS can create (or update) the clone on destination
+    # from the origin snapshot with it as the increment. Note that name of
+    # this snapshot does not match znapzend naming patterns, so it is not
+    # cleaned up by retention policies.
+    if (!$lastSnapshot && $synczbe eq 'on' && $self->getDataSetOrigin($srcDataSet)) {
+        my @t = gmtime();
+        my $seedName = sprintf('znapzend-synczbe-%04d-%02d-%02dT%02d:%02d:%02dZ',
+            $t[5] + 1900, $t[4] + 1, $t[3], $t[2], $t[1], $t[0]);
+        $self->zLog->debug("sendRecvSnapshots(): synczbe=on: $srcDataSet is a clone without snapshots, creating $srcDataSet\@$seedName to send");
+        $self->createSnapshot($srcDataSet . '@' . $seedName);
+        $lastSnapshot = $srcDataSet . '@' . $seedName;
+        # Nothing of this is on destination yet
+        $lastCommon = undef;
+    }
+
     # Nothing to do if no snapshot exists on source, or if the last
     # common snapshot is already the last snapshot on source:
     return 1 if !$lastSnapshot;
@@ -724,6 +1041,40 @@ sub sendRecvSnapshots {
 
     # If snapshots do exist on destination, check whether there is
     # no *common* snapshot, as this will cause zfs send/recv to fail:
+    #
+    # Phase 2 of contrib/synczbe: an existing destination dataset which is
+    # standalone (was made by an earlier backup, with its own history) while
+    # the source is a clone of some origin snapshot which is available on the
+    # destination, should be "rebased" to also be a clone of that origin.
+    # To do so, move the old one away to a ".bak" dataset (it is not removed:
+    # that is up to the admin) and let a new clone be made and updated below,
+    # same as if there was no such destination before.
+    if ($synczbe eq 'on' && $self->dataSetExists($dstDataSet)) {
+        my $srcOrigin = $self->getDataSetOrigin($srcDataSet);
+        if ($srcOrigin && !$self->getDataSetOrigin($dstDataSet) && $self->snapshotExists($srcOrigin)) {
+            my $dstOriginSnap = $findDstOriginSnap->($srcOrigin);
+            my ($dstOriginRemote, $dstOriginPath) = $dstOriginSnap ? $splitHostDataSet->($dstOriginSnap) : (undef, '');
+            $dstOriginPath =~ s/\@.*$//;
+            if ($dstOriginSnap && $dstOriginPath ne $dstDataSetPath) {
+                $rebasedBackup = $dstDataSetPath . '.bak';
+                # Do not clobber an earlier backup
+                $rebasedBackup .= '.' . time() if $self->dataSetExists(($remote ? "$remote:" : '') . $rebasedBackup);
+                $self->zLog->debug("sendRecvSnapshots(): synczbe=on: rebasing standalone destination $dstDataSetPath as clone of $dstOriginSnap: moving it to $rebasedBackup");
+                $zoned->(sub {
+                    $self->$runZfsCmd($remote, ['rename', $dstDataSetPath, $rebasedBackup],
+                        "ERROR: cannot rename $dstDataSetPath to $rebasedBackup");
+                    # A backup copy should not keep a custom "zoned" value
+                    # (it eventually stabilizes as "off" to avoid mounting)
+                    $self->$zonedForget($remote, $dstDataSetPath);
+                    $self->$runZfsCmd($remote, ['inherit', 'zoned', $rebasedBackup],
+                        "ERROR: cannot inherit 'zoned' on $rebasedBackup");
+                });
+                $lastCommon = $srcOrigin;
+                $dstSnapCount = 0;
+            }
+        }
+    }
+
     if (!$lastCommon && $synczbe eq 'on') {
         # Note: if $origin is defined, this is a dataset on the
         # same (non-remote?) source pool as our source dataset:
@@ -732,48 +1083,7 @@ sub sendRecvSnapshots {
             $self->zLog->debug("sendRecvSnapshots(): synczbe=on: found origin $srcDataSet_origin on source for $srcDataSet");
 
             # Check if origin (dataset@snap) exists on destination too?
-            my $srcDataSet_origin_snapname = $srcDataSet_origin;
-            $srcDataSet_origin_snapname =~ s/^.*\@//;
-            my $srcDataSet_origin_ds = $srcDataSet_origin;
-            $srcDataSet_origin_ds =~ s/\@.*$//;
-
-            # If the source is a clone, we might want to check if its parent's
-            # equivalent on destination exists.
-            # But ZnapZend doesn't just know where the parent was replicated to.
-            # Often, it is in the same parent dataset on destination.
-            # If $srcDataSet_origin_ds is a parent of $srcDataSet, we can try
-            # to find it under dstDataSet's parent.
-            # The 'origin' property contains the full path on the *source*.
-            # If we are replicating src/A to dst/B, and src/A has origin src/P@s,
-            # in the simplest case we can expect dst/P@s to exist if we want to
-            # use it as an incremental base.
-
-            my $dst_origin_snap = undef;
-            my @dst_candidates;
-
-            # 1. Via getDstDataSetForSrcDataSet callback
-            if (my $cb = $self->getDstDataSetForSrcDataSet) {
-                my $mapped_dst_ds = eval { $cb->($srcDataSet_origin_ds, $dstName) };
-                push @dst_candidates, $mapped_dst_ds . '@' . $srcDataSet_origin_snapname if $mapped_dst_ds;
-            }
-
-            # 2. Under destination parent path
-            my ($dstParent) = $dstDataSetPath =~ /^(.*)\/[^\/]+$/;
-            my ($srcOriginBase) = $srcDataSet_origin_ds =~ /([^\/]+)$/;
-            if (defined $dstParent && defined $srcOriginBase) {
-                push @dst_candidates, ($remote ? "$remote:" : "") . $dstParent . '/' . $srcOriginBase . '@' . $srcDataSet_origin_snapname;
-            }
-
-            # 3. Direct origin snapshot name on destination dataset or remote
-            push @dst_candidates, $dstDataSet . '@' . $srcDataSet_origin_snapname;
-            push @dst_candidates, ($remote ? "$remote:" : "") . $srcDataSet_origin;
-
-            for my $cand (@dst_candidates) {
-                if ($self->snapshotExists($cand)) {
-                    $dst_origin_snap = $cand;
-                    last;
-                }
-            }
+            my $dst_origin_snap = $findDstOriginSnap->($srcDataSet_origin);
 
             if ($dst_origin_snap) {
                 $self->zLog->debug("sendRecvSnapshots(): synczbe=on: found origin snapshot $dst_origin_snap on destination");
@@ -784,9 +1094,69 @@ sub sendRecvSnapshots {
         } elsif (!$srcDataSet_origin && !$self->dataSetExists($dstDataSet)) {
             # Source is not a clone (it was promoted or created fresh),
             # but destination dataset does not exist yet.
-            # Look for existing destination datasets under the same parent that share a snapshot history with source:
             my ($dstParent) = $dstDataSetPath =~ /^(.*)\/[^\/]+$/;
-            if (defined $dstParent) {
+
+            # Phase 1 of contrib/synczbe: align the history owners (tips).
+            # If the destination has exactly one dataset which is a history
+            # owner (not a clone) under the same parent, and on the source
+            # that same-named dataset is a clone of this source dataset (that
+            # is, the source tip was promoted after the destination tip got
+            # backed up), then we make the destination tip be a clone of the
+            # source tip name: clone its snapshot (known as origin on source)
+            # into the new name and promote it, so the new name owns history.
+            # If the origin snapshot is not on that destination dataset, we
+            # rename it instead.
+            my $aligned = 0;
+            my ($srcRemote, $srcPath) = $splitHostDataSet->($srcDataSet);
+            my ($srcParent) = $srcPath =~ /^(.*)\/[^\/]+$/;
+            if (defined $dstParent && defined $srcParent) {
+                my $srcOrigins = eval { $self->listDataSetOrigins(($srcRemote ? "$srcRemote:" : '') . $srcParent) } // {};
+                my $dstOrigins = eval { $self->listDataSetOrigins(($remote ? "$remote:" : '') . $dstParent) } // {};
+                my @dstTips = grep { $_ ne $dstParent && $_ ne $dstDataSetPath && !defined($dstOrigins->{$_}) } sort keys %$dstOrigins;
+
+                if (scalar(@dstTips) == 1) {
+                    my $dstTip = $dstTips[0];
+                    my ($tipBase) = $dstTip =~ /([^\/]+)$/;
+                    my $srcTipOrigin = $srcOrigins->{$srcParent . '/' . $tipBase};
+                    if ($srcTipOrigin && $srcTipOrigin =~ /^\Q$srcPath\E\@(.+)$/) {
+                        my $originSnap = $1;
+                        my $doClone = $self->snapshotExists(($remote ? "$remote:" : '') . $dstTip . '@' . $originSnap);
+                        if ($doClone) {
+                            $self->zLog->debug("sendRecvSnapshots(): synczbe=on: under destination parent $dstParent, clone ${dstTip}\@${originSnap} as $dstDataSetPath and promote it");
+                            $zoned->(sub {
+                                $self->$runZfsCmd($remote, ['clone', $dstTip . '@' . $originSnap, $dstDataSetPath],
+                                    "ERROR: cannot clone ${dstTip}\@${originSnap} to $dstDataSetPath");
+                                $self->$runZfsCmd($remote, ['promote', $dstDataSetPath],
+                                    "ERROR: cannot promote $dstDataSetPath");
+                            });
+                            $lastCommon = $srcPath . '@' . $originSnap;
+                            $aligned = 1;
+                        } else {
+                            $self->zLog->debug("sendRecvSnapshots(): synczbe=on: origin snapshot ${originSnap} is not on destination $dstTip, so rename it to $dstDataSetPath instead of clone and promote");
+                            $zoned->(sub {
+                                $self->$runZfsCmd($remote, ['rename', $dstTip, $dstDataSetPath],
+                                    "ERROR: cannot rename $dstTip to $dstDataSetPath");
+                                # If we disarmed it, do not restore under old name
+                                if ($self->$zonedForget($remote, $dstTip)) {
+                                    $self->$runZfsCmd($remote, ['inherit', 'zoned', $dstDataSetPath],
+                                        "ERROR: cannot inherit 'zoned' on $dstDataSetPath");
+                                }
+                            });
+                            # Reevaluate what we have in the renamed dataset
+                            my ($ls, $lc, $dc) = $self->lastAndCommonSnapshots($srcDataSet, $dstDataSet, $snapFilter, $lastSnapshotToSee);
+                            if ($lc) {
+                                $lastCommon = $lc;
+                                $dstSnapCount = $dc;
+                                $aligned = 1;
+                            }
+                        }
+                    }
+                }
+            }
+
+            # Otherwise, look for existing destination datasets under the same
+            # parent that share a snapshot history with source (a heuristic):
+            if (defined $dstParent && !$aligned) {
                 my $existingDst = eval { $self->listDataSets($remote, $dstParent, 1) };
                 if ($existingDst && ref($existingDst) eq 'ARRAY') {
                     my @srcSnaps = @{$self->listSnapshots($srcDataSet, qr/.*/, undef)};
@@ -812,18 +1182,13 @@ sub sendRecvSnapshots {
 
                     if ($found_dst_snap) {
                         my ($rem_snap, $dst_clone_from) = $splitHostDataSet->($found_dst_snap);
-                        $self->zLog->debug("sendRecvSnapshots(): synczbe=on: cloning destination from sibling snapshot $dst_clone_from to create $dstDataSetPath");
-                        my @ssh_clone = $self->$buildRemote($remote, [@{$self->priv}, 'zfs', 'clone', $dst_clone_from, $dstDataSetPath]);
-                        print STDERR '# ' . ($self->noaction ? "WOULD # " : "" ) . join(' ', @ssh_clone) . "\n" if $self->debug;
-                        if (!$self->noaction) {
-                            system(@ssh_clone) == 0 or Mojo::Exception->throw("ERROR: cannot clone $dst_clone_from to $dstDataSetPath");
-                        }
-                        $self->zLog->debug("sendRecvSnapshots(): synczbe=on: promoting $dstDataSetPath");
-                        my @ssh_promote = $self->$buildRemote($remote, [@{$self->priv}, 'zfs', 'promote', $dstDataSetPath]);
-                        print STDERR '# ' . ($self->noaction ? "WOULD # " : "" ) . join(' ', @ssh_promote) . "\n" if $self->debug;
-                        if (!$self->noaction) {
-                            system(@ssh_promote) == 0 or Mojo::Exception->throw("ERROR: cannot promote $dstDataSetPath");
-                        }
+                        $self->zLog->debug("sendRecvSnapshots(): synczbe=on: cloning destination from sibling snapshot $dst_clone_from to create $dstDataSetPath, and promoting it");
+                        $zoned->(sub {
+                            $self->$runZfsCmd($remote, ['clone', $dst_clone_from, $dstDataSetPath],
+                                "ERROR: cannot clone $dst_clone_from to $dstDataSetPath");
+                            $self->$runZfsCmd($remote, ['promote', $dstDataSetPath],
+                                "ERROR: cannot promote $dstDataSetPath");
+                        });
                         $lastCommon = $found_src_snap;
                     }
                 }
@@ -886,42 +1251,23 @@ sub sendRecvSnapshots {
         if ($srcDataSet_origin && $srcDataSet_origin eq $lastCommon) {
             # Source is a clone of $lastCommon.
             # Find where $lastCommon is on the destination.
-            my $src_origin_snapname = $srcDataSet_origin;
-            $src_origin_snapname =~ s/^.*\@//;
-            my $src_origin_ds = $srcDataSet_origin;
-            $src_origin_ds =~ s/\@.*$//;
-
-            my $dst_base_snap = undef;
-            my @dst_candidates;
-
-            if (my $cb = $self->getDstDataSetForSrcDataSet) {
-                my $mapped_dst_ds = eval { $cb->($src_origin_ds, $dstName) };
-                push @dst_candidates, $mapped_dst_ds . '@' . $src_origin_snapname if $mapped_dst_ds;
-            }
-
-            my ($dstParent) = $dstDataSetPath =~ /^(.*)\/[^\/]+$/;
-            my ($srcOriginBase) = $src_origin_ds =~ /([^\/]+)$/;
-            if (defined $dstParent && defined $srcOriginBase) {
-                push @dst_candidates, ($remote ? "$remote:" : "") . $dstParent . '/' . $srcOriginBase . '@' . $src_origin_snapname;
-            }
-
-            push @dst_candidates, $dstDataSet . '@' . $src_origin_snapname;
-            push @dst_candidates, ($remote ? "$remote:" : "") . $lastCommon;
-
-            for my $cand (@dst_candidates) {
-                if ($self->snapshotExists($cand)) {
-                    $dst_base_snap = $cand;
-                    last;
-                }
-            }
+            my $dst_base_snap = $findDstOriginSnap->($lastCommon);
 
             if ($dst_base_snap) {
                 my ($remote_snap, $dst_base_snap_path) = $splitHostDataSet->($dst_base_snap);
                 $self->zLog->debug("sendRecvSnapshots(): creating clone $dstDataSet from $dst_base_snap_path");
-                my @ssh_clone = $self->$buildRemote($remote, [@{$self->priv}, 'zfs', 'clone', $dst_base_snap_path, $dstDataSetPath]);
-                print STDERR '# ' . ($self->noaction ? "WOULD # " : "" ) . join(' ', @ssh_clone) . "\n" if $self->debug;
-                if (!$self->noaction) {
-                    system(@ssh_clone) == 0 or Mojo::Exception->throw("ERROR: cannot clone $dst_base_snap_path to $dstDataSetPath");
+                my $cloneOk = eval {
+                    $zoned->(sub {
+                        $self->$runZfsCmd($remote, ['clone', $dst_base_snap_path, $dstDataSetPath],
+                            "ERROR: cannot clone $dst_base_snap_path to $dstDataSetPath");
+                    });
+                    1;
+                };
+                if (!$cloneOk) {
+                    my $err = $@;
+                    # Do not leave the rebased destination moved away
+                    $rollbackRebase->();
+                    die $err;
                 }
 
                 # Now that it's cloned, we can send incremental changes to it.
@@ -935,6 +1281,11 @@ sub sendRecvSnapshots {
             }
         }
     }
+
+    # With synczbe=on, the receiving is done with the "zoned" property of the
+    # destination disarmed (if it was set), and if that fails after we moved
+    # an existing destination away to rebase it, that one is put back.
+    my $recvOk = eval { $zoned->(sub {
 
     # if mbuffer port is set for this destination (or inherited by it
     # from the legacy "mbuffer" setting), we run in 'network mode'
@@ -1031,6 +1382,13 @@ sub sendRecvSnapshots {
         }
     }
 
+    }); 1; };
+    if (!$recvOk) {
+        my $recvErr = $@;
+        $rollbackRebase->();
+        die $recvErr;
+    }
+
     # If we are here, send succeeded; apply finishing touches:
     if ($synczbe eq 'on') {
         # Re-evaluate, in case something changed; rely on freshest possible data:
@@ -1041,11 +1399,10 @@ sub sendRecvSnapshots {
             my $dstOrigin = $self->getDataSetOrigin($dstDataSet);
             if ($dstOrigin) {
                 $self->zLog->debug("sendRecvSnapshots(): synczbe=on, source is NOT a clone but destination is (origin=$dstOrigin). Promoting destination.");
-                my @ssh_promote = $self->$buildRemote($remote, [@{$self->priv}, 'zfs', 'promote', $dstDataSetPath]);
-                print STDERR '# ' . ($self->noaction ? "WOULD # " : "" ) . join(' ', @ssh_promote) . "\n" if $self->debug;
-                if (!$self->noaction) {
-                    system(@ssh_promote) == 0 or Mojo::Exception->throw("ERROR: cannot promote $dstDataSet");
-                }
+                $zoned->(sub {
+                    $self->$runZfsCmd($remote, ['promote', $dstDataSetPath],
+                        "ERROR: cannot promote $dstDataSet");
+                });
             }
         }
     }

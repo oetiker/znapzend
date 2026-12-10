@@ -19,7 +19,7 @@ EXTRA_DIST = VERSION COPYRIGHT README.md LICENSE CHANGES AUTHORS cpanfile.common
 	$(GENERATED_EXTRADIST) init/README.md init/org.znapzend.plist.in  init/znapzend.default  \
 	init/znapzend.service.in  init/znapzend.sysv.in  init/znapzend.upstart.in  init/znapzend.xml.in \
 	t/autoscrub.t  t/mbufferparam.t t/autocreation.t t/serialize.t t/ssh t/znapzend.t t/znapzendztatz.t t/mbuffer \
-	t/zfs t/znapzendzetup.t t/zpool \
+	t/zfs t/znapzendzetup.t t/zpool t/znapzend-synczbe.t \
 	debian/znapzend.links.in
 
 YEAR = @CONFIG_YEAR@

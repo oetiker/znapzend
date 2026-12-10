@@ -576,6 +576,13 @@ my $sendRecvCleanup = sub {
     my $srcSubDataSets = $backupSet->{recursive} eq 'on'
         ? $self->zZfs->listSubDataSets($backupSet->{src}) : [ $backupSet->{src} ];
 
+    # With synczbe, clones are sent after their origins (history owners),
+    # so the origin snapshot is already on destination when we need it.
+    # Other backup sets keep processing order as before.
+    if (($backupSet->{synczbe} // 'off') eq 'on' && scalar(@$srcSubDataSets) > 1) {
+        $srcSubDataSets = $self->zZfs->sortDataSetsOriginsFirst($srcSubDataSets);
+    }
+
     my @dataSetsExplicitlyDisabled = ();
     if (defined($backupSet->{srcDisabledDescendants})) {
         @dataSetsExplicitlyDisabled = @{$backupSet->{srcDisabledDescendants}};
@@ -955,6 +962,8 @@ my $sendRecvCleanup = sub {
                                         if (defined($seenX)) {
                                             $lastSnapshotToSee = ${$srcSnapshots}[$seenX];
                                         }
+                                        # NOTE: Keep parameter order exactly as ZFS::sendRecvSnapshots signature;
+                                        # append synczbe as the final argument to avoid shifting earlier params.
                                         $self->zZfs->sendRecvSnapshots($srcDataSet, $dstDataSet, $dst,
                                                 $backupSet->{src_mbuffer}, $backupSet->{src_mbuffer_size},
                                                 $backupSet->{"dst_$key" . '_mbuffer'}, $backupSet->{"dst_$key" . '_mbuffer_size'},
@@ -987,6 +996,8 @@ my $sendRecvCleanup = sub {
                     # snapshot can likely be this "X".
                     # Note this can fail if we forbidDestRollback and there are
                     # snapshots or data on dst newer than the last common snap.
+                    # NOTE: Keep parameter order exactly as ZFS::sendRecvSnapshots signature;
+                    # append synczbe as the final argument to avoid shifting earlier params.
                     $self->zZfs->sendRecvSnapshots($srcDataSet, $dstDataSet, $dst,
                         $backupSet->{src_mbuffer}, $backupSet->{src_mbuffer_size},
                         $backupSet->{"dst_$key" . '_mbuffer'}, $backupSet->{"dst_$key" . '_mbuffer_size'},
