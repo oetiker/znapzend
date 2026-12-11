@@ -33,7 +33,7 @@ sub dumpProperties {
                 }
             }
             else{
-                printf("%16s = %s\n",$opt,$backupSet->{$opt});
+                printf("%16s = %s\n",$opt,$backupSet->{$opt} // '<undef>');
             }
         }
         print "\n";
