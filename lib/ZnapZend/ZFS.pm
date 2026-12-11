@@ -1453,9 +1453,10 @@ sub sendRecvSnapshots {
         @cmd = ([@{$self->priv}, 'zfs', 'send', @sendOpt, $lastSnapshot]);
     }
 
-    # If we are using synczbe and we found a common ancestor that
-    # is NOT on the destination dataset itself, but exists elsewhere
-    # on the destination pool, we might need a clone and promote:
+    # If we are using synczbe and found a common ancestor that is NOT on
+    # the destination dataset itself, but exists elsewhere on the destination
+    # pool, receive into a clone of its equivalent destination snapshot.
+    my $recvOrigin;
     if (!$self->dataSetExists($dstDataSet) && $synczbe eq 'on' && $lastCommon && $lastCommon =~ /\@/) {
         # Re-evaluate, in case something changed; rely on freshest possible data:
         my $srcDataSet_origin = $self->getDataSetOrigin($srcDataSet);
@@ -1466,32 +1467,37 @@ sub sendRecvSnapshots {
 
             if ($dst_base_snap) {
                 my ($remote_snap, $dst_base_snap_path) = $splitHostDataSet->($dst_base_snap);
-                $self->zLog->debug("sendRecvSnapshots(): creating clone $dstDataSet from $dst_base_snap_path");
-                my $cloneOk = eval {
-                    $zoned->(sub {
-                        $self->$runZfsCmd($remote, ['clone', $dst_base_snap_path, $dstDataSetPath],
-                            "ERROR: cannot clone $dst_base_snap_path to $dstDataSetPath");
-                    });
-                    1;
-                };
-                if (!$cloneOk) {
-                    my $err = $@;
-                    # Do not leave the rebased destination moved away
-                    $rollbackRebase->();
-                    die $err;
-                }
-
-                # Now that it's cloned, we can send incremental changes to it.
-                # If $lastSnapshot is $lastCommon, we are already done.
+                # If there is no increment to apply, create the clone directly.
                 if ($lastSnapshot eq $lastCommon) {
+                    $self->zLog->debug("sendRecvSnapshots(): creating clone $dstDataSet from $dst_base_snap_path");
+                    my $cloneOk = eval {
+                        $zoned->(sub {
+                            $self->$runZfsCmd($remote, ['clone', $dst_base_snap_path, $dstDataSetPath],
+                                "ERROR: cannot clone $dst_base_snap_path to $dstDataSetPath");
+                        });
+                        1;
+                    };
+                    if (!$cloneOk) {
+                        my $err = $@;
+                        # Do not leave the rebased destination moved away
+                        $rollbackRebase->();
+                        die $err;
+                    }
                     $self->setSnapshotProperties($lastCommon, \%snapshotSynced);
                     return 1;
                 }
+
+                # Receiving into a pre-created clone fails with zfs recv -F.
+                # Let receive create the destination clone from its equivalent
+                # origin snapshot instead.
+                $recvOrigin = $dst_base_snap_path;
             } else {
                 $self->zLog->warn("sendRecvSnapshots(): dstDataSet did not exist yet, could not find which origin to clone it from (srcDataSet=$srcDataSet, lastCommon=$lastCommon, srcDataSet_origin=$srcDataSet_origin)");
             }
         }
     }
+
+    push @recvOpt, '-o', "origin=$recvOrigin" if defined $recvOrigin;
 
     # With synczbe=on, the receiving is done with the "zoned" property of the
     # destination disarmed (if it was set), and if that fails after we moved

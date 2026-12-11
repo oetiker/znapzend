@@ -214,7 +214,7 @@ $zfs->sendRecvSnapshots('tank/ROOT/new', 'backup/ROOT/new', 'dst_a',
     'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'off');
 unlike(logText(), qr/^zfs snapshot /m, 'synczbe=off: no seed snapshot is made');
 
-### New destination of a clone is made by cloning the origin snapshot
+### New destination of a clone is made by an origin-aware receive
 setState(
     'ds tank/ROOT/a - off default',
     'snap tank/ROOT/a@s1',
@@ -227,8 +227,10 @@ setState(
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
     'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
-like(logText(), qr{^zfs clone backup/ROOT/a\@s1 backup/ROOT/b$}m,
-    'synczbe=on: missing destination of a clone is cloned from origin snapshot');
+unlike(logText(), qr{^zfs clone backup/ROOT/a\@s1 backup/ROOT/b$}m,
+    'synczbe=on: missing destination of a clone is not pre-created');
+like(recvText(), qr{recv .* -o origin=backup/ROOT/a\@s1 backup/ROOT/b},
+    'synczbe=on: missing destination is created by an origin-aware receive');
 like(logText(), qr{^zfs send .*-I .*tank/ROOT/b\@s2}m,
     'synczbe=on: increments are sent with -I even with skipIntermediates');
 
@@ -250,8 +252,8 @@ $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
 my $t = logText();
 like($t, qr{^zfs rename backup/ROOT/b backup/ROOT/b\.bak$}m,
     'synczbe=on: standalone destination of a clone is moved to .bak');
-like($t, qr{^zfs clone backup/ROOT/a\@s1 backup/ROOT/b$}m,
-    'synczbe=on: rebased destination is cloned from the origin snapshot');
+like(recvText(), qr{recv .* -o origin=backup/ROOT/a\@s1 backup/ROOT/b},
+    'synczbe=on: rebased destination is created by an origin-aware receive');
 like($t, qr{^zfs set zoned=off backup/ROOT$}m,
     'synczbe=on: zoned property of the destination parent is disarmed');
 like($t, qr{^zfs set zoned=on backup/ROOT$}m,
@@ -367,8 +369,8 @@ setState(
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
     'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
-like(logText(), qr{^zfs clone backup/ROOT/zz\@renamed backup/ROOT/b$}m,
-    'origin snapshot is found on destination by GUID despite other names');
+like(recvText(), qr{recv .* -o origin=backup/ROOT/zz\@renamed backup/ROOT/b},
+    'origin snapshot is found by GUID and used for receive despite other names');
 
 ### A name-matching snapshot with another GUID is not the origin
 setState(
@@ -429,8 +431,8 @@ for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
 }
 for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
     (my $o = $ds) =~ s/^rootfs-2/rootfs-1/;
-    like(logText(), qr{^zfs clone backup/ROOT/\Q$o\E\@up1 backup/ROOT/\Q$ds\E$}m,
-        "synczbe=on: destination $ds is cloned from the origin snapshot of its counterpart");
+    like(recvText(), qr{recv .* -o origin=backup/ROOT/\Q$o\E\@up1 backup/ROOT/\Q$ds\E},
+        "synczbe=on: destination $ds is received as a clone of its counterpart");
 }
 $zfs->getDstDataSetForSrcDataSet(sub { return undef; });
 
@@ -460,8 +462,8 @@ setState(
 );
 $zfs->sendRecvSnapshots('tank/ROOT/debian.bak.x7Qz', 'backup/ROOT/debian.bak.x7Qz', 'dst_a',
     'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
-like(logText(), qr{^zfs clone backup/ROOT/debian\.bak\@t1 backup/ROOT/debian\.bak\.x7Qz$}m,
-    'source family named like .bak, with a random suffix, is cloned from its origin');
+like(recvText(), qr{recv .* -o origin=backup/ROOT/debian\.bak\@t1 backup/ROOT/debian\.bak\.x7Qz},
+    'source family named like .bak, with a random suffix, is received from its origin');
 
 ### Non-synczbe: no cloning, renaming, promoting, zoned changes
 setState(
