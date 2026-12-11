@@ -303,6 +303,55 @@ like($@, qr/ambiguous layout on destination.*backup\/ROOT\/x, backup\/ROOT\/y/,
     'synczbe=on: several history owners on destination are refused with a message');
 unlike(recvText(), qr/./, 'ambiguous layout: nothing is received');
 
+### Layout of a boot environment with children (parent, child, grandchild)
+# Each dataset is processed separately, the same way as top-level ones;
+# the clones of children are made from the origin snapshots of the
+# matching children of the previous environment (see znapzendzetup manual).
+$zfs->getDstDataSetForSrcDataSet(sub { my $d = shift; $d =~ s/^tank/backup/; return $d; });
+setState(
+    'ds tank/ROOT - off default',
+    'ds tank/ROOT/rootfs-1 - off default',
+    'snap tank/ROOT/rootfs-1@up1',
+    'ds tank/ROOT/rootfs-1/var - off default',
+    'snap tank/ROOT/rootfs-1/var@up1',
+    'ds tank/ROOT/rootfs-1/var/pkg - off default',
+    'snap tank/ROOT/rootfs-1/var/pkg@up1',
+    'ds tank/ROOT/rootfs-2 tank/ROOT/rootfs-1@up1 off default',
+    'snap tank/ROOT/rootfs-2@s2',
+    'ds tank/ROOT/rootfs-2/var tank/ROOT/rootfs-1/var@up1 off default',
+    'snap tank/ROOT/rootfs-2/var@s2',
+    'ds tank/ROOT/rootfs-2/var/pkg tank/ROOT/rootfs-1/var/pkg@up1 off default',
+    'snap tank/ROOT/rootfs-2/var/pkg@s2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/rootfs-1 - off default',
+    'snap backup/ROOT/rootfs-1@up1',
+    'ds backup/ROOT/rootfs-1/var - off default',
+    'snap backup/ROOT/rootfs-1/var@up1',
+    'ds backup/ROOT/rootfs-1/var/pkg - off default',
+    'snap backup/ROOT/rootfs-1/var/pkg@up1',
+);
+my @tree = map { "tank/ROOT/$_" } qw(rootfs-2/var/pkg rootfs-2/var rootfs-2 rootfs-1/var/pkg rootfs-1/var rootfs-1);
+my $sortedTree = $zfs->sortDataSetsOriginsFirst(\@tree);
+my %pos = map { $sortedTree->[$_] => $_ } 0 .. $#$sortedTree;
+ok($pos{'tank/ROOT/rootfs-1'} < $pos{'tank/ROOT/rootfs-2'}
+    && $pos{'tank/ROOT/rootfs-1/var'} < $pos{'tank/ROOT/rootfs-2/var'}
+    && $pos{'tank/ROOT/rootfs-1/var/pkg'} < $pos{'tank/ROOT/rootfs-2/var/pkg'},
+    'parent, child and grandchild origins are sorted before their clones');
+
+for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
+    eval {
+        $zfs->sendRecvSnapshots("tank/ROOT/$ds", "backup/ROOT/$ds", 'dst_a',
+            'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    };
+    is($@, '', "synczbe=on: $ds is processed without errors");
+}
+for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
+    (my $o = $ds) =~ s/^rootfs-2/rootfs-1/;
+    like(logText(), qr{^zfs clone backup/ROOT/\Q$o\E\@up1 backup/ROOT/\Q$ds\E$}m,
+        "synczbe=on: destination $ds is cloned from the origin snapshot of its counterpart");
+}
+$zfs->getDstDataSetForSrcDataSet(sub { return undef; });
+
 ### Non-synczbe: no cloning, renaming, promoting, zoned changes
 setState(
     'ds tank/ROOT/a - off default',

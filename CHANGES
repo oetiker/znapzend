@@ -37,7 +37,8 @@ znapzend (0.23.7) UNRELEASED; urgency=medium
     destination, renaming or rebasing of existing destination datasets,
     seed snapshots for new clones, processing of clone origins first,
     retry of clones postponed until their origin is on the destination,
-    and refusal of ambiguous destination layouts with an explanation)
+    refusal of ambiguous destination layouts with an explanation, and
+    documentation and tests for environments with child datasets)
     #503 -- @jimklimov
 
  -- github-actions[bot] <github-actions[bot]@users.noreply.github.com>  Mon, 06 Jul 2026 19:52:39 +0000

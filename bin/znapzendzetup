@@ -881,11 +881,30 @@ znapzend again.
 
 =back
 
-Known limitations: the clone relationships are only synchronized for the
-top dataset of each environment (such as I<rpool/ROOT/zbe-N>), and its
-child datasets (if any) are not cloned separately on the destination, so
-environments with children are not reliably supported. Datasets with
-B<synczbe=off> (the default) are processed as without this option.
+Example layout, with a recursive backup set (and B<synczbe=on>) configured
+on the container dataset:
+
+    rpool/ROOT                    # container with the znapzend configuration
+    rpool/ROOT/rootfs-1           # OS root filesystem state, cloned as
+                                  #   rootfs-2 during an upgrade
+    rpool/ROOT/rootfs-1/var       # child with data of that OS version
+    rpool/ROOT/rootfs-1/var/pkg   # further (grand) child
+
+After the upgrade B<rpool/ROOT/rootfs-2>, B<rpool/ROOT/rootfs-2/var> and
+B<rpool/ROOT/rootfs-2/var/pkg> are clones of the matching B<rootfs-1>
+datasets. Each dataset is processed separately: the origins are handled
+first, and then each clone on the destination is made from the origin
+snapshot of its own counterpart (and renamed, rebased or promoted as
+described above), so no level is ignored.
+
+Known limitations: the tip alignment (finding the previous environment on
+the destination among siblings) works for datasets directly under the
+container, such as I<rpool/ROOT/zbe-N>; for children the origin snapshot
+of the dataset is used instead. A child which exists only in the new
+environment has no origin and is sent as a standalone copy. If a parent
+is replicated but a child fails, they can be out of step until the next
+run. Datasets with B<synczbe=off> (the default) are processed as without
+this option.
 
 =over
 
