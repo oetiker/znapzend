@@ -15,6 +15,7 @@
 #
 znapzend (0.23.7) UNRELEASED; urgency=medium
 
+  * Fixed autoconf warning about scripted AC_INIT #711 -- @jimklimov
   * Dropped .deb package builds for the EOL Debian 10 (buster) and
     Ubuntu 18.04 (bionic) releases, which can no longer be built in CI
     (buster's apt repos are archived; bionic's glibc is too old for the
