@@ -36,27 +36,30 @@ my $state = "$work/state";
 my $log   = "$work/log";
 
 # Fake zfs: state file lines are "ds <name> <origin|-> <zoned value> <source>"
-# and "snap <name@snap>" (in creation order).
+# and "snap <name@snap> [guid]" (in creation order; the default GUID is the
+# short snapshot name, so same-named snapshots look like replicas unless a
+# test gives them explicit different GUIDs).
 open my $fh, '>', "$work/bin/zfs" or die "Cannot write fake zfs: $!";
 print $fh <<'EOF_ZFS';
 #!/usr/bin/env perl
 use strict; use warnings;
 my ($state, $log) = ($ENV{FAKEZFS_STATE}, $ENV{FAKEZFS_LOG});
 open my $l, '>>', $log or die; print $l "zfs @ARGV\n"; close $l;
-my (%ds, @ds, @snap);
+my (%ds, @ds, @snap, %guid);
 if (open my $s, '<', $state) {
     while (<$s>) {
         chomp;
         my ($t, @f) = split / /;
         if ($t eq 'ds') { push @ds, $f[0]; $ds{$f[0]} = [@f[1..3]]; }
-        elsif ($t eq 'snap') { push @snap, $f[0]; }
+        elsif ($t eq 'snap') { push @snap, $f[0]; $guid{$f[0]} = $f[1] if defined $f[1]; }
     }
     close $s;
 }
+sub guidOf { my $n = shift; return $guid{$n} // ($n =~ /@(.*)$/)[0]; }
 sub save {
     open my $s, '>', $state or die;
     print $s "ds $_ @{$ds{$_}}\n" for @ds;
-    print $s "snap $_\n" for @snap;
+    print $s "snap $_" . (defined $guid{$_} ? " $guid{$_}" : '') . "\n" for @snap;
     close $s;
 }
 my $cmd = shift @ARGV;
@@ -64,7 +67,12 @@ my @a = @ARGV;
 if ($cmd eq 'list') {
     my $target = $a[-1];
     if (grep { $_ eq 'snapshot' } @a) {
-        if (grep { $_ eq '-s' } @a) {
+        if (grep { $_ eq 'name,guid' } @a) {
+            my $rec = grep { $_ eq '-r' } @a;
+            for my $n (grep { $rec ? /^\Q$target\E[\/@]/ : /^\Q$target\E@/ } @snap) {
+                print "$n\t" . guidOf($n) . "\n";
+            }
+        } elsif (grep { $_ eq '-s' } @a) {
             print "$_\n" for grep { /^\Q$target\E@/ } @snap;
         } else {
             print "$_\n" for grep { $_ eq $target } @snap;
@@ -75,10 +83,12 @@ if ($cmd eq 'list') {
             print "$d\t$ds{$d}[0]\n";
         }
     } else {
-        print "$_\n" for grep { $_ eq $target } @ds;
+        my $rec = grep { $_ eq '-r' } @a;
+        print "$_\n" for grep { $_ eq $target || ($rec && /^\Q$target\E\//) } @ds;
     }
 } elsif ($cmd eq 'get') {
     my $prop = $a[-2]; my $d = $a[-1];
+    if ($prop eq 'guid') { exit 1 if !grep { $_ eq $d } @snap; print guidOf($d) . "\n"; exit 0; }
     exit 1 if !$ds{$d};
     if ($prop eq 'origin') { print "$ds{$d}[0]\n"; }
     elsif ($prop eq 'zoned') { print "$ds{$d}[1]\t$ds{$d}[2]\n"; }
@@ -95,7 +105,11 @@ if ($cmd eq 'list') {
     exit 1 if !$ds{$from} || $ds{$to};
     $ds{$to} = delete $ds{$from};
     $_ = ($_ eq $from ? $to : $_) for @ds;
-    $_ =~ s/^\Q$from\E@/$to@/ for @snap;
+    for (@snap) {
+        my $old = $_;
+        s/^\Q$from\E@/$to@/;
+        $guid{$_} = delete $guid{$old} if $_ ne $old && exists $guid{$old};
+    }
     save();
 } elsif ($cmd eq 'clone') {
     my ($snap, $to) = @a;
@@ -285,23 +299,91 @@ ok(!$zfs->isSynczbeDeferred('some other error'), 'isSynczbeDeferred ignores othe
 unlike(recvText(), qr/./, 'postponed clone is not sent as a standalone copy');
 $zfs->getDstDataSetForSrcDataSet(sub { return undef; });
 
-### Ambiguous layout on destination is refused with an explanation
+### Unrelated families on destination do not make a new family ambiguous
+# (snapshot names are the same in all of them, GUIDs are not)
 setState(
     'ds tank/ROOT/n - off default',
-    'snap tank/ROOT/n@s9',
+    'snap tank/ROOT/n@s9 gn9',
     'ds backup/ROOT - off default',
     'ds backup/ROOT/x - off default',
-    'snap backup/ROOT/x@x1',
+    'snap backup/ROOT/x@s9 gx9',
     'ds backup/ROOT/y - off default',
-    'snap backup/ROOT/y@y1',
+    'snap backup/ROOT/y@s9 gy9',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/n', 'backup/ROOT/n', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+};
+is($@, '', 'synczbe=on: a new family beside unrelated ones is not refused');
+unlike(logText(), qr/^zfs (clone|promote|rename) /m,
+    'new family: no clone, promote or rename of other families\' datasets');
+like(recvText(), qr/recv .*backup\/ROOT\/n/, 'new family: full copy is received');
+
+### Same-named snapshots of other families are not used to clone
+setState(
+    'ds tank/ROOT/debian-2 - off default',
+    'snap tank/ROOT/debian-2@t1 gd1',
+    'snap tank/ROOT/debian-2@t2 gd2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/freebsd-1 - off default',
+    'snap backup/ROOT/freebsd-1@t1 gf1',
+    'snap backup/ROOT/freebsd-1@t2 gf2',
+    'ds backup/ROOT/debian-1 - off default',
+    'snap backup/ROOT/debian-1@t1 gd1',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/debian-2', 'backup/ROOT/debian-2', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+like(logText(), qr{^zfs clone backup/ROOT/debian-1\@t1 backup/ROOT/debian-2$}m,
+    'sibling fallback picks the dataset sharing the GUID, not the other family');
+unlike(logText(), qr{^zfs (clone|promote|rename|set|inherit|destroy) .*freebsd}m, 'other family is not touched');
+
+### Several copies sharing the very same snapshot are ambiguous
+setState(
+    'ds tank/ROOT/n - off default',
+    'snap tank/ROOT/n@s9 gn9',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/x - off default',
+    'snap backup/ROOT/x@s9 gn9',
+    'ds backup/ROOT/y - off default',
+    'snap backup/ROOT/y@s9 gn9',
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/n', 'backup/ROOT/n', 'dst_a',
         'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
 };
 like($@, qr/ambiguous layout on destination.*backup\/ROOT\/x, backup\/ROOT\/y/,
-    'synczbe=on: several history owners on destination are refused with a message');
+    'synczbe=on: several related datasets on destination are refused with a message');
 unlike(recvText(), qr/./, 'ambiguous layout: nothing is received');
+
+### Origin snapshot promoted to another dataset on destination is found by GUID
+setState(
+    'ds tank/ROOT/a - off default',
+    'snap tank/ROOT/a@s1 gs1',
+    'ds tank/ROOT/b tank/ROOT/a@s1 off default',
+    'snap tank/ROOT/b@s2 gs2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/zz - off default',
+    'snap backup/ROOT/zz@renamed gs1',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+like(logText(), qr{^zfs clone backup/ROOT/zz\@renamed backup/ROOT/b$}m,
+    'origin snapshot is found on destination by GUID despite other names');
+
+### A name-matching snapshot with another GUID is not the origin
+setState(
+    'ds tank/ROOT/a - off default',
+    'snap tank/ROOT/a@s1 gs1',
+    'ds tank/ROOT/b tank/ROOT/a@s1 off default',
+    'snap tank/ROOT/b@s2 gs2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/a - off default',
+    'snap backup/ROOT/a@s1 gOTHER',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+unlike(logText(), qr{^zfs clone }m,
+    'same-named snapshot with a different GUID is not used for cloning');
 
 ### Layout of a boot environment with children (parent, child, grandchild)
 # Each dataset is processed separately, the same way as top-level ones;

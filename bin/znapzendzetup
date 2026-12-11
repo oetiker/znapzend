@@ -870,14 +870,39 @@ would be tried again during the next run).
 
 =item *
 
-If a destination dataset is missing and there are several datasets on the
-destination (under the same parent) which own their history, and none of
-them shares a snapshot with the source dataset, znapzend can not tell which
-of them is the right one to continue from. It refuses to send a new,
-unrelated copy and reports an "ambiguous layout" error listing those
-datasets. To resolve it, move the obsolete ones away (e.g. B<zfs rename
-I<dataset> I<dataset>.bak>) or promote the one you want to keep, and run
-znapzend again.
+Snapshots on the source and destination are matched by their ZFS B<guid>
+property (which is preserved by send/receive), and not by names: dataset
+names change with B<zfs rename> and B<zfs promote> (the snapshots move
+to the dataset which owns the history), and regular snapshot names made
+by znapzend are the same in every dataset. Names are only used as hints
+where to look first. If the origin snapshot of a source clone is not
+found under the expected name on the destination, the destination
+subtree (the parent of the dataset, and a few levels above it, but not
+the pool root) is searched for the same guid.
+
+=item *
+
+Families of datasets under one container (e.g. I<openindiana-*>,
+I<debian-*> and I<freebsd-*> boot environments for a multi-boot system)
+are independent: a clone is linked to its origin only by the origin
+reference at the time it was made, and nothing else is shared. A
+destination dataset is considered a candidate to continue from only if
+it shares a snapshot (by guid) with the source dataset, or if the source
+says that its same-named dataset is a clone of a snapshot of this one
+and the destination has that very snapshot. Datasets of other families
+are left alone, and a new family on a destination which already has others
+is simply sent as a new dataset.
+
+=item *
+
+If a destination dataset is missing and several datasets on the
+destination (under the same parent) are equally good candidates to
+continue from (they share the same newest snapshot with the source
+dataset, e.g. there are several live copies), znapzend can not tell which
+of them is the right one. It refuses to guess and reports an "ambiguous
+layout" error listing those datasets. To resolve it, move the obsolete
+ones away (e.g. B<zfs rename I<dataset> I<dataset>.bak>, such names are
+ignored) or promote the one you want to keep, and run znapzend again.
 
 =back
 
@@ -899,8 +924,12 @@ described above), so no level is ignored.
 
 Known limitations: the tip alignment (finding the previous environment on
 the destination among siblings) works for datasets directly under the
-container, such as I<rpool/ROOT/zbe-N>; for children the origin snapshot
-of the dataset is used instead. A child which exists only in the new
+container, such as I<rpool/ROOT/zbe-N>, and relates them by the origin
+reference and snapshot guids; for children the origin snapshot of the
+dataset is used instead (its counterpart is found by guid, so it does not
+matter which of the datasets was promoted on either side). Matching by
+guid costs some more B<zfs list> calls, notably for remote destinations.
+A child which exists only in the new
 environment has no origin and is sent as a standalone copy. If a parent
 is replicated but a child fails, they can be out of step until the next
 run. Datasets with B<synczbe=off> (the default) are processed as without

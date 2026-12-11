@@ -415,6 +415,63 @@ sub listDataSetOrigins {
     return \%origins;
 }
 
+sub getSnapshotGuid {
+    # Returns the GUID of a snapshot (optionally prefixed by "host:"), or
+    # undef if not known. GUIDs are preserved by zfs send/recv, so they
+    # identify "the same" snapshot on source and destination regardless of
+    # dataset names, which change with `zfs rename` and `zfs promote`
+    # (snapshots move to the dataset which owns the history).
+    my $self = shift;
+    my $snapshot = shift;
+    my $remote;
+
+    return undef if !$snapshot;
+
+    ($remote, $snapshot) = $splitHostDataSet->($snapshot);
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs get -H -o value guid), $snapshot]);
+
+    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
+    open my $fh, '-|', @ssh
+        or return undef;
+    my $guid = <$fh>;
+    close $fh;
+    chomp($guid) if defined $guid;
+
+    return (defined($guid) && $guid =~ /^\S+$/ && $guid ne '-') ? $guid : undef;
+}
+
+sub listSnapshotGuids {
+    # Returns an array reference of [ snapshot name, guid ] pairs for
+    # snapshots of the dataset (optionally prefixed by "host:"; names are
+    # returned without the host), oldest first. If $recursive is set, also
+    # snapshots of all descendants are listed. Returns an empty list if
+    # the request fails.
+    my $self = shift;
+    my $dataSet = shift;
+    my $recursive = shift;
+    my $remote;
+    my @result;
+
+    return \@result if !$dataSet;
+
+    ($remote, $dataSet) = $splitHostDataSet->($dataSet);
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs list -H -t snapshot -o), 'name,guid', qw(-s createtxg),
+        ($recursive ? '-r' : ('-d', '1')), $dataSet]);
+
+    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
+    open my $fh, '-|', @ssh
+        or return \@result;
+    while (my $line = <$fh>) {
+        chomp $line;
+        my ($name, $guid) = split /\s+/, $line, 2;
+        next if !defined($name) || !defined($guid) || $name !~ /\@/;
+        push @result, [$name, $guid];
+    }
+    close $fh;
+
+    return \@result;
+}
+
 sub isSynczbeDeferred {
     # Is the error (string or exception object) a request to retry this
     # dataset later, once its origin dataset got replicated (synczbe=on)?
@@ -1026,8 +1083,39 @@ sub sendRecvSnapshots {
         # is the source's own origin snapshot, not a copy on destination)
         push @candidates, "$remote:" . $srcOrigin if $remote;
 
+        # Names are only hints: a candidate is accepted if its GUID matches
+        # that of the source origin snapshot (GUIDs survive send/recv, while
+        # dataset names change with rename/promote and may be reused by
+        # unrelated families of datasets with same-named snapshots).
+        # If GUID of the source snapshot is not known, trust the names.
+        my $srcGuid = $self->getSnapshotGuid($srcOrigin);
         for my $cand (@candidates) {
-            return $cand if $self->snapshotExists($cand);
+            next if !$self->snapshotExists($cand);
+            if (defined $srcGuid) {
+                my $g = $self->getSnapshotGuid($cand);
+                next if defined($g) && $g ne $srcGuid;
+            }
+            return $cand;
+        }
+
+        # No named candidate matched: the snapshot may have moved to another
+        # dataset (e.g. promotion on destination), so look for its GUID in
+        # the destination subtrees, from the parent of this dataset upwards
+        # (but not as far as the pool root, and for at most 3 levels).
+        if (defined $srcGuid && defined $dstParent) {
+            my ($srcOriginRemote, $srcOriginPath) = $splitHostDataSet->($srcOrigin);
+            my $root = $dstParent;
+            for (my $level = 0; $level < 3 && defined $root && $root =~ /\//; $level++) {
+                for my $pair (@{$self->listSnapshotGuids(($remote ? "$remote:" : '') . $root, 1)}) {
+                    next if $pair->[1] ne $srcGuid;
+                    # (a local destination in the same pool as the source
+                    # could see the source origin itself)
+                    next if !$remote && $pair->[0] eq $srcOriginPath;
+                    $self->zLog->debug("sendRecvSnapshots(): synczbe=on: found $srcOrigin on destination as $pair->[0] by GUID $srcGuid");
+                    return ($remote ? "$remote:" : '') . $pair->[0];
+                }
+                ($root) = $root =~ /^(.*)\/[^\/]+$/;
+            }
         }
         return undef;
     };
@@ -1136,6 +1224,15 @@ sub sendRecvSnapshots {
             # into the new name and promote it, so the new name owns history.
             # If the origin snapshot is not on that destination dataset, we
             # rename it instead.
+            #
+            # Families of datasets under one parent (e.g. openindiana-*,
+            # debian-* and freebsd-* boot environments) are independent: a
+            # destination tip qualifies only if the source says that its
+            # same-named dataset is a clone of a snapshot of this dataset,
+            # and the destination tip has the snapshot with the same GUID
+            # (not just the same name, as regular znapzend snapshot names
+            # are identical in every family). Tips of other families do
+            # not qualify and are left alone.
             my $aligned = 0;
             my @ambiguousTips;
             my ($srcRemote, $srcPath) = $splitHostDataSet->($srcDataSet);
@@ -1144,22 +1241,38 @@ sub sendRecvSnapshots {
                 my $srcOrigins = eval { $self->listDataSetOrigins(($srcRemote ? "$srcRemote:" : '') . $srcParent) } // {};
                 my $dstOrigins = eval { $self->listDataSetOrigins(($remote ? "$remote:" : '') . $dstParent) } // {};
                 my @dstTips = grep { $_ ne $dstParent && $_ ne $dstDataSetPath && !defined($dstOrigins->{$_}) } sort keys %$dstOrigins;
-                # Several history owners on destination: we can not tell
-                # which one is the tip to align with (checked below)
-                @ambiguousTips = @dstTips if scalar(@dstTips) > 1;
 
-                if (scalar(@dstTips) == 1) {
-                    my $dstTip = $dstTips[0];
+                # Qualifying tips: [ destination tip, origin snapshot name
+                # on source, snapshot of that tip with same GUID (if any) ]
+                my @qualified;
+                for my $dstTip (@dstTips) {
                     my ($tipBase) = $dstTip =~ /([^\/]+)$/;
                     my $srcTipOrigin = $srcOrigins->{$srcParent . '/' . $tipBase};
-                    if ($srcTipOrigin && $srcTipOrigin =~ /^\Q$srcPath\E\@(.+)$/) {
-                        my $originSnap = $1;
-                        my $doClone = $self->snapshotExists(($remote ? "$remote:" : '') . $dstTip . '@' . $originSnap);
+                    next if !$srcTipOrigin || $srcTipOrigin !~ /^\Q$srcPath\E\@(.+)$/;
+                    my $originSnap = $1;
+                    my $originGuid = $self->getSnapshotGuid(($srcRemote ? "$srcRemote:" : '') . $srcTipOrigin);
+                    my $tipSnap;
+                    if (defined $originGuid) {
+                        for my $pair (@{$self->listSnapshotGuids(($remote ? "$remote:" : '') . $dstTip)}) {
+                            if ($pair->[1] eq $originGuid) { $tipSnap = $pair->[0]; last; }
+                        }
+                    } elsif ($self->snapshotExists(($remote ? "$remote:" : '') . $dstTip . '@' . $originSnap)) {
+                        $tipSnap = $dstTip . '@' . $originSnap;
+                    }
+                    push @qualified, [$dstTip, $originSnap, $tipSnap];
+                }
+                # Several tips of one family: can not tell which to align with
+                @ambiguousTips = map { $_->[0] } @qualified if scalar(@qualified) > 1;
+
+                if (scalar(@qualified) == 1) {
+                    my ($dstTip, $originSnap, $tipSnap) = @{$qualified[0]};
+                    {
+                        my $doClone = defined $tipSnap;
                         if ($doClone) {
-                            $self->zLog->debug("sendRecvSnapshots(): synczbe=on: under destination parent $dstParent, clone ${dstTip}\@${originSnap} as $dstDataSetPath and promote it");
+                            $self->zLog->debug("sendRecvSnapshots(): synczbe=on: under destination parent $dstParent, clone ${tipSnap} as $dstDataSetPath and promote it");
                             $zoned->(sub {
-                                $self->$runZfsCmd($remote, ['clone', $dstTip . '@' . $originSnap, $dstDataSetPath],
-                                    "ERROR: cannot clone ${dstTip}\@${originSnap} to $dstDataSetPath");
+                                $self->$runZfsCmd($remote, ['clone', $tipSnap, $dstDataSetPath],
+                                    "ERROR: cannot clone ${tipSnap} to $dstDataSetPath");
                                 $self->$runZfsCmd($remote, ['promote', $dstDataSetPath],
                                     "ERROR: cannot promote $dstDataSetPath");
                             });
@@ -1189,29 +1302,50 @@ sub sendRecvSnapshots {
             }
 
             # Otherwise, look for existing destination datasets under the same
-            # parent that share a snapshot history with source (a heuristic):
+            # parent that share a snapshot with the source: matched by GUID,
+            # so same-named snapshots of unrelated families do not count.
+            # The sibling sharing the newest snapshot of the source wins; if
+            # several share that very snapshot (e.g. an older copy kept as
+            # ".bak" is not counted, but two live copies are), we can not
+            # tell which one is right and refuse to guess.
             if (defined $dstParent && !$aligned) {
                 my $existingDst = eval { $self->listDataSets($remote, $dstParent, 1) };
                 if ($existingDst && ref($existingDst) eq 'ARRAY') {
-                    my @srcSnaps = @{$self->listSnapshots($srcDataSet, qr/.*/, undef)};
-                    my %srcSnapNames = map { my $n = $_; $n =~ s/^.*\@//; $n => $_ } @srcSnaps;
+                    my @srcPairs = @{$self->listSnapshotGuids($srcDataSet)};
+                    my %srcIndex;
+                    for my $i (0 .. $#srcPairs) { $srcIndex{$srcPairs[$i][1]} = $i; }
 
                     my $found_dst_snap = undef;
                     my $found_src_snap = undef;
+                    my $found_idx = -1;
+                    my @found_siblings;
                     for my $sibling (@$existingDst) {
                         next if $sibling eq $dstParent;
                         next if $sibling eq $dstDataSetPath;
-                        my $siblingSnaps = eval { $self->listSnapshots(($remote ? "$remote:" : "") . $sibling, qr/.*/, undef) };
-                        next unless $siblingSnaps && ref($siblingSnaps) eq 'ARRAY';
-                        for my $sSnap (reverse @$siblingSnaps) {
-                            my ($sName) = $sSnap =~ /^.*\@(.*)$/;
-                            if ($sName && exists $srcSnapNames{$sName}) {
-                                $found_dst_snap = ($remote ? "$remote:" : "") . $sSnap;
-                                $found_src_snap = $srcSnapNames{$sName};
-                                last;
+                        next if $sibling =~ /\.bak(\.\d+)?$/;
+                        my $best = -1;
+                        my $best_snap;
+                        for my $pair (@{$self->listSnapshotGuids(($remote ? "$remote:" : '') . $sibling)}) {
+                            next if !exists $srcIndex{$pair->[1]};
+                            if ($srcIndex{$pair->[1]} > $best) {
+                                $best = $srcIndex{$pair->[1]};
+                                $best_snap = $pair->[0];
                             }
                         }
-                        last if $found_dst_snap;
+                        next if $best < 0;
+                        if ($best > $found_idx) {
+                            $found_idx = $best;
+                            $found_dst_snap = ($remote ? "$remote:" : '') . $best_snap;
+                            $found_src_snap = $srcPairs[$best][0];
+                            @found_siblings = ($sibling);
+                        } elsif ($best == $found_idx) {
+                            push @found_siblings, $sibling;
+                        }
+                    }
+
+                    if (scalar(@found_siblings) > 1) {
+                        @ambiguousTips = @found_siblings;
+                        $found_dst_snap = undef;
                     }
 
                     if ($found_dst_snap) {
@@ -1229,14 +1363,17 @@ sub sendRecvSnapshots {
             }
 
             # Layout sanity check (see contrib/synczbe): several candidate
-            # history owners on destination and no shared snapshot to tell
-            # which one to build upon. Receiving a full copy here would
-            # make yet another independent history, so refuse and explain.
+            # datasets of the same family (related by snapshot GUIDs or the
+            # origin relation) on destination, and nothing to tell which one
+            # to build upon. Receiving a full copy here would make yet
+            # another independent history, so refuse and explain. Datasets
+            # of other families do not count, so a new family is just sent.
+            # (The exception text starts the same as before for log parsers.)
             if (!$lastCommon && scalar(@ambiguousTips)) {
                 Mojo::Exception->throw("ERROR: ambiguous layout on destination for $dstDataSetPath (source $srcDataSet): "
-                    . "found several datasets which own their history under $dstParent: "
+                    . "found several related datasets under $dstParent, any of which could continue the history of the source: "
                     . join(', ', @ambiguousTips)
-                    . ", and none shares a snapshot with the source. Move the obsolete ones "
+                    . ". Move the obsolete ones "
                     . "away (e.g. 'zfs rename X X.bak') or promote the one to keep, then retry");
             }
         }
