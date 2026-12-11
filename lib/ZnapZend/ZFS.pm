@@ -1498,100 +1498,100 @@ sub sendRecvSnapshots {
     # an existing destination away to rebase it, that one is put back.
     my $recvOk = eval { $zoned->(sub {
 
-    # if mbuffer port is set for this destination (or inherited by it
-    # from the legacy "mbuffer" setting), we run in 'network mode'
-    if ($remote && $dstMbufferPort && $dstMbuffer ne 'off' && $srcMbuffer eq 'off'){
-        # Not a fatal situation - we have SSH anyway, to spawn that remote
-        # mbuffer. The "problem" is that we would encrypt the data by SSH,
-        # which may be a bit of useless overhead in a trusted LAN.
-        $self->zLog->warn('WARNING: remote destination ' . $dstName
-            . ' at ' . $remote . ' asked for port-to-port mbuffer connection,'
-            . ' but no local path to mbuffer program was set on source.'
-            . ' Will try to use the usual SSH tunnel for data instead.');
-    }
+        # if mbuffer port is set for this destination (or inherited by it
+        # from the legacy "mbuffer" setting), we run in 'network mode'
+        if ($remote && $dstMbufferPort && $dstMbuffer ne 'off' && $srcMbuffer eq 'off'){
+            # Not a fatal situation - we have SSH anyway, to spawn that remote
+            # mbuffer. The "problem" is that we would encrypt the data by SSH,
+            # which may be a bit of useless overhead in a trusted LAN.
+            $self->zLog->warn('WARNING: remote destination ' . $dstName
+                . ' at ' . $remote . ' asked for port-to-port mbuffer connection,'
+                . ' but no local path to mbuffer program was set on source.'
+                . ' Will try to use the usual SSH tunnel for data instead.');
+        }
 
-    if ($remote && $dstMbufferPort && $dstMbuffer ne 'off' && $srcMbuffer ne 'off'){
-        my $recvPid;
+        if ($remote && $dstMbufferPort && $dstMbuffer ne 'off' && $srcMbuffer ne 'off'){
+            my $recvPid;
 
-        my @recvCmd = $self->$buildRemoteRefArray($remote, [$dstMbuffer, @{$self->mbufferParam},
-            $dstMbufferSize, @dstMbufferParamExtra, '-4', '-I', $dstMbufferPort], [@{$self->priv}, 'zfs', 'recv', @recvOpt, $dstDataSetPath]);
+            my @recvCmd = $self->$buildRemoteRefArray($remote, [$dstMbuffer, @{$self->mbufferParam},
+                $dstMbufferSize, @dstMbufferParamExtra, '-4', '-I', $dstMbufferPort], [@{$self->priv}, 'zfs', 'recv', @recvOpt, $dstDataSetPath]);
 
-        my $cmd = $shellQuote->(@recvCmd);
+            my $cmd = $shellQuote->(@recvCmd);
 
-        my $subprocess = Mojo::IOLoop::Subprocess->new;
-        $subprocess->run(
-            #receive worker fork
-            sub {
-                print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
+            my $subprocess = Mojo::IOLoop::Subprocess->new;
+            $subprocess->run(
+                #receive worker fork
+                sub {
+                    print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
 
-                system($cmd)
-                    && Mojo::Exception->throw('ERROR: executing receive process') if !$self->noaction;
-            },
-            #callback
-            sub {
-                my ($subprocess, $err) = @_;
-                $self->zLog->debug("receive process on $remote done ($recvPid)");
-                Mojo::Exception->throw($err) if $err;
-            }
-        );
-        #spawn event
-        $subprocess->on(
-            spawn => sub {
-                my ($subprocess) = @_;
-                my $pid = $subprocess->pid;
-
-                $recvPid = $pid;
-
-                $remote =~ s/^[^@]+\@//; #remove username if given
-                $self->zLog->debug("receive process on $remote spawned ($pid)");
-
-                push @cmd, [$srcMbuffer, @{$self->mbufferParam}, $srcMbufferSize,
-                    @srcMbufferParamExtra, '-O', "$remote:$dstMbufferPort"];
-
-                $cmd = $shellQuote->(@cmd);
-
-                print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
-                return if $self->noaction;
-
-                my $retryCounter = int($self->connectTimeout / $self->sendDelay) + 1;
-                while ($retryCounter--){
-                    #wait so remote mbuffer has enough time to start listening
-                    sleep $self->sendDelay;
-                    system($cmd) || last;
+                    system($cmd)
+                        && Mojo::Exception->throw('ERROR: executing receive process') if !$self->noaction;
+                },
+                #callback
+                sub {
+                    my ($subprocess, $err) = @_;
+                    $self->zLog->debug("receive process on $remote done ($recvPid)");
+                    Mojo::Exception->throw($err) if $err;
                 }
+            );
+            #spawn event
+            $subprocess->on(
+                spawn => sub {
+                    my ($subprocess) = @_;
+                    my $pid = $subprocess->pid;
 
-                $retryCounter <= 0 && Mojo::Exception->throw("ERROR: cannot send snapshots to $dstDataSet"
+                    $recvPid = $pid;
+
+                    $remote =~ s/^[^@]+\@//; #remove username if given
+                    $self->zLog->debug("receive process on $remote spawned ($pid)");
+
+                    push @cmd, [$srcMbuffer, @{$self->mbufferParam}, $srcMbufferSize,
+                        @srcMbufferParamExtra, '-O', "$remote:$dstMbufferPort"];
+
+                    $cmd = $shellQuote->(@cmd);
+
+                    print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
+                    return if $self->noaction;
+
+                    my $retryCounter = int($self->connectTimeout / $self->sendDelay) + 1;
+                    while ($retryCounter--){
+                        #wait so remote mbuffer has enough time to start listening
+                        sleep $self->sendDelay;
+                        system($cmd) || last;
+                    }
+
+                    $retryCounter <= 0 && Mojo::Exception->throw("ERROR: cannot send snapshots to $dstDataSet"
+                        . ($remote ? " on $remote" : ''));
+                }
+            );
+            #error event
+            $subprocess->on(
+                error => sub {
+                    my ($subprocess, $err) = @_;
+                    die $err;
+                }
+            );
+            #start subprocess event loop
+            $subprocess->ioloop->start if !$subprocess->ioloop->is_running;
+        }
+        else {
+            my $srcMbCmd = [$srcMbuffer, @{$self->mbufferParam}, $srcMbufferSize, @srcMbufferParamExtra];
+            my @dstMbCmd = $dstMbuffer ne 'off' ? ([$dstMbuffer, @{$self->mbufferParam}, $dstMbufferSize, @dstMbufferParamExtra]) : () ;
+            my $recvCmd = [@{$self->priv}, 'zfs', 'recv' , @recvOpt, $dstDataSetPath];
+
+            if ($srcMbuffer ne 'off') {
+                push @cmd, $srcMbCmd;
+            }
+            push @cmd,  $self->$buildRemoteRefArray($remote, @dstMbCmd, $recvCmd);
+
+            my $cmd = $shellQuote->(@cmd);
+            print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
+
+            if (!$self->noaction) {
+                system($cmd) == 0 or Mojo::Exception->throw("ERROR: cannot send snapshots to $dstDataSetPath"
                     . ($remote ? " on $remote" : ''));
             }
-        );
-        #error event
-        $subprocess->on(
-            error => sub {
-                my ($subprocess, $err) = @_;
-                die $err;
-            }
-        );
-        #start subprocess event loop
-        $subprocess->ioloop->start if !$subprocess->ioloop->is_running;
-    }
-    else {
-        my $srcMbCmd = [$srcMbuffer, @{$self->mbufferParam}, $srcMbufferSize, @srcMbufferParamExtra];
-        my @dstMbCmd = $dstMbuffer ne 'off' ? ([$dstMbuffer, @{$self->mbufferParam}, $dstMbufferSize, @dstMbufferParamExtra]) : () ;
-        my $recvCmd = [@{$self->priv}, 'zfs', 'recv' , @recvOpt, $dstDataSetPath];
-
-        if ($srcMbuffer ne 'off') {
-            push @cmd, $srcMbCmd;
         }
-        push @cmd,  $self->$buildRemoteRefArray($remote, @dstMbCmd, $recvCmd);
-
-        my $cmd = $shellQuote->(@cmd);
-        print STDERR "# " . ($self->noaction ? "WOULD # " : "" ) . "$cmd\n" if $self->debug;
-
-        if (!$self->noaction) {
-            system($cmd) == 0 or Mojo::Exception->throw("ERROR: cannot send snapshots to $dstDataSetPath"
-                . ($remote ? " on $remote" : ''));
-        }
-    }
 
     }); 1; };
     if (!$recvOk) {
