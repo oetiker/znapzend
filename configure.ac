@@ -1,7 +1,11 @@
 # Author: Tobi Oetiker <tobi@oetiker.ch>
 # License: Public Domain
 
-AC_INIT([znapzend],[m4_esyscmd(tr -d '\n' < VERSION)],[tobi@oetiker.ch])
+dnl # Support for older autoconf without m4_esyscmd_s
+m4_ifndef([m4_chomp_all], [m4_define([m4_chomp_all], [m4_format([[%.*s]], m4_bregexp(m4_translit([[$1]], [/], [/ ]), [/*$]), [$1])])])
+m4_ifndef([m4_esyscmd_s], [m4_define([m4_esyscmd_s], [m4_chomp_all(m4_esyscmd([$1]))])])
+
+AC_INIT([znapzend],m4_esyscmd_s([tr -d '\n' < VERSION]),[tobi@oetiker.ch])
 AC_PREREQ([2.69])
 AC_CONFIG_AUX_DIR(conftools)
 
