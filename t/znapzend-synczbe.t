@@ -479,3 +479,5 @@ unlike(logText(), qr{^zfs (clone|rename|promote|set zoned|inherit) }m,
     'synczbe=off: no clone/rename/promote/zoned changes are made');
 
 done_testing();
+
+1;

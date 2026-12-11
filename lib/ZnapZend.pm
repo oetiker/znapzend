@@ -124,7 +124,7 @@ has zLog => sub {
 };
 
 ### private methods ###
-has getDstDataSetForSrcDataSetInBackupSet => sub {
+sub getDstDataSetForSrcDataSetInBackupSet {
     my $self = shift;
     my $srcDataSet = shift;
     my $dst = shift;    # backup destination tag
@@ -147,9 +147,9 @@ has getDstDataSetForSrcDataSetInBackupSet => sub {
 
     # Correct backupSet (per src hit), lacks THAT dst: bail out
     return undef;
-};
+}
 
-has getDstDataSetForSrcDataSet => sub {
+sub getDstDataSetForSrcDataSet {
     my $self = shift;
     my $srcDataSet = shift;
     my $dst = shift;    # backup destination tag
@@ -163,7 +163,7 @@ has getDstDataSetForSrcDataSet => sub {
     }
 
     return undef;
-};
+}
 
 my $killThemAll = sub {
     my $self = shift;
