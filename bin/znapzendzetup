@@ -902,7 +902,28 @@ dataset, e.g. there are several live copies), znapzend can not tell which
 of them is the right one. It refuses to guess and reports an "ambiguous
 layout" error listing those datasets. To resolve it, move the obsolete
 ones away (e.g. B<zfs rename I<dataset> I<dataset>.bak>, such names are
-ignored) or promote the one you want to keep, and run znapzend again.
+ignored, see below) or promote the one you want to keep, and run znapzend
+again.
+
+=item *
+
+Destination datasets named like I<name>.bak or I<name>.bak.I<suffix>
+(e.g. old copies which znapzend moved away when it rebased a destination
+dataset, or which you renamed to get them out of the way) are not used as
+candidates to continue from, and a debug message is logged when one is
+skipped. The exception is a family which has a same-named dataset on the
+source (e.g. I<rpool/ROOT/debian.bak>): such datasets are handled like any
+other, and found by origin reference and guid. Such leftovers are still
+searched when looking for the origin snapshot of a clone by guid. A source
+dataset named like that gets an informational log message.
+
+=item *
+
+No particular naming scheme is assumed for datasets of a family, such as
+I<name-N>: the suffix can be anything (a timestamp, a git hash, another
+token), and prefixes of different families may overlap. Datasets are
+related by origin reference and snapshot guids, and names are used only
+as hints.
 
 =back
 

@@ -434,6 +434,35 @@ for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
 }
 $zfs->getDstDataSetForSrcDataSet(sub { return undef; });
 
+### A rebase leftover ".bak" on destination is not a candidate to clone from
+setState(
+    'ds tank/ROOT/up9f3 - off default',
+    'snap tank/ROOT/up9f3@t1 gk1',
+    'snap tank/ROOT/up9f3@t2 gk2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/old.bak - off default',
+    'snap backup/ROOT/old.bak@t1 gk1',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/up9f3', 'backup/ROOT/up9f3', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+unlike(logText(), qr{^zfs (clone|promote|rename) }m,
+    '.bak leftover on destination (no such dataset on source) is not used');
+
+### A source family named "*.bak" is handled like any other (random suffixes too)
+setState(
+    'ds tank/ROOT/debian.bak - off default',
+    'snap tank/ROOT/debian.bak@t1 gb1',
+    'ds tank/ROOT/debian.bak.x7Qz tank/ROOT/debian.bak@t1 off default',
+    'snap tank/ROOT/debian.bak.x7Qz@t2 gb2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/debian.bak - off default',
+    'snap backup/ROOT/debian.bak@t1 gb1',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/debian.bak.x7Qz', 'backup/ROOT/debian.bak.x7Qz', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+like(logText(), qr{^zfs clone backup/ROOT/debian\.bak\@t1 backup/ROOT/debian\.bak\.x7Qz$}m,
+    'source family named like .bak, with a random suffix, is cloned from its origin');
+
 ### Non-synczbe: no cloning, renaming, promoting, zoned changes
 setState(
     'ds tank/ROOT/a - off default',

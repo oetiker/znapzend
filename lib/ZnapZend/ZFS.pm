@@ -1237,10 +1237,37 @@ sub sendRecvSnapshots {
             my @ambiguousTips;
             my ($srcRemote, $srcPath) = $splitHostDataSet->($srcDataSet);
             my ($srcParent) = $srcPath =~ /^(.*)\/[^\/]+$/;
+
+            # Names of datasets on the source under the same parent (as
+            # bare names): used to tell a ".bak" leftover on destination
+            # (e.g. made by the rebase above, ignored as a candidate) from
+            # a family which is named like that on the source too (such
+            # a family is handled like any other one).
+            my %srcSiblingNames;
+            if (defined $srcParent) {
+                my $so = eval { $self->listDataSetOrigins(($srcRemote ? "$srcRemote:" : '') . $srcParent) } // {};
+                for my $n (keys %$so) {
+                    my ($b) = $n =~ /([^\/]+)$/;
+                    $srcSiblingNames{$b} = 1 if defined $b;
+                }
+            }
+            # Is the destination dataset an old copy kept by name, which
+            # does not correspond to anything on source?
+            my $isBackupLeftover = sub {
+                my $ds = shift;
+                return 0 if $ds !~ /\.bak(\.[^\/.]+)?$/;
+                my ($b) = $ds =~ /([^\/]+)$/;
+                return 0 if defined($b) && $srcSiblingNames{$b};
+                $self->zLog->debug("sendRecvSnapshots(): synczbe=on: ignoring $ds as a candidate for $dstDataSetPath: it looks like a \".bak\" leftover, and there is no such dataset on source");
+                return 1;
+            };
+            if ($srcPath =~ /\.bak(\.[^\/.]+)?$/) {
+                $self->zLog->info("sendRecvSnapshots(): synczbe=on: source $srcDataSet is named like a \".bak\" leftover, but is handled like any other dataset; on destination, same-named \".bak\" datasets are used as candidates only if the source has them too");
+            }
             if (defined $dstParent && defined $srcParent) {
                 my $srcOrigins = eval { $self->listDataSetOrigins(($srcRemote ? "$srcRemote:" : '') . $srcParent) } // {};
                 my $dstOrigins = eval { $self->listDataSetOrigins(($remote ? "$remote:" : '') . $dstParent) } // {};
-                my @dstTips = grep { $_ ne $dstParent && $_ ne $dstDataSetPath && !defined($dstOrigins->{$_}) } sort keys %$dstOrigins;
+                my @dstTips = grep { $_ ne $dstParent && $_ ne $dstDataSetPath && !defined($dstOrigins->{$_}) && !$isBackupLeftover->($_) } sort keys %$dstOrigins;
 
                 # Qualifying tips: [ destination tip, origin snapshot name
                 # on source, snapshot of that tip with same GUID (if any) ]
@@ -1306,7 +1333,8 @@ sub sendRecvSnapshots {
             # so same-named snapshots of unrelated families do not count.
             # The sibling sharing the newest snapshot of the source wins; if
             # several share that very snapshot (e.g. an older copy kept as
-            # ".bak" is not counted, but two live copies are), we can not
+            # ".bak" is not counted unless source has such a name too, but
+            # two live copies are), we can not
             # tell which one is right and refuse to guess.
             if (defined $dstParent && !$aligned) {
                 my $existingDst = eval { $self->listDataSets($remote, $dstParent, 1) };
@@ -1322,7 +1350,7 @@ sub sendRecvSnapshots {
                     for my $sibling (@$existingDst) {
                         next if $sibling eq $dstParent;
                         next if $sibling eq $dstDataSetPath;
-                        next if $sibling =~ /\.bak(\.\d+)?$/;
+                        next if $isBackupLeftover->($sibling);
                         my $best = -1;
                         my $best_snap;
                         for my $pair (@{$self->listSnapshotGuids(($remote ? "$remote:" : '') . $sibling)}) {

@@ -39,7 +39,10 @@ znapzend (0.23.7) UNRELEASED; urgency=medium
     retry of clones postponed until their origin is on the destination,
     matching of snapshots by guid so that independent families of
     environments (and promotion on either side) are handled correctly,
-    refusal of ambiguous destination layouts with an explanation, and
+    refusal of ambiguous destination layouts with an explanation,
+    ignoring of ".bak" leftovers on the destination (unless the source
+    has such a name too, and then it is handled like any other dataset;
+    no dataset naming scheme is assumed), and
     documentation and tests for environments with child datasets)
     #503 -- @jimklimov
 
