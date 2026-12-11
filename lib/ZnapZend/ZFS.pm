@@ -4,6 +4,7 @@ use Mojo::Base -base;
 use Mojo::Exception;
 use Mojo::IOLoop::Subprocess;
 use Data::Dumper;
+use Scalar::Util qw(blessed);
 use Text::ParseWords qw(shellwords);
 use ZnapZend::InheritLevels;
 
@@ -40,6 +41,13 @@ has priv            => sub { my $self = shift; [$self->rootExec ? split(/ /, $se
 has getDstDataSetForSrcDataSet => sub { return undef; };
 
 ### private functions ###
+
+# Prefix of the exception message thrown by sendRecvSnapshots() when a
+# synczbe=on clone can not be sent yet, because the dataset of its origin
+# snapshot is not on the destination yet (e.g. is handled later in this
+# round); callers can retry such datasets, see isSynczbeDeferred().
+use constant SYNCZBE_DEFERRED_PREFIX => 'DEFERRED(synczbe): ';
+
 my $splitHostDataSet = sub {
     # When troubleshooting, set to 1:
     my $debugHere = 0;
@@ -405,6 +413,16 @@ sub listDataSetOrigins {
     close $fh;
 
     return \%origins;
+}
+
+sub isSynczbeDeferred {
+    # Is the error (string or exception object) a request to retry this
+    # dataset later, once its origin dataset got replicated (synczbe=on)?
+    my $self = shift;
+    my $err = shift;
+    return 0 if !defined($err);
+    my $msg = (blessed($err) && $err->can('message')) ? $err->message : "$err";
+    return (index($msg, SYNCZBE_DEFERRED_PREFIX) == 0) ? 1 : 0;
 }
 
 sub sortDataSetsOriginsFirst {
@@ -1089,6 +1107,18 @@ sub sendRecvSnapshots {
                 $self->zLog->debug("sendRecvSnapshots(): synczbe=on: found origin snapshot $dst_origin_snap on destination");
                 $lastCommon = $srcDataSet_origin;
             } else {
+                # If the origin dataset is a part of this backup set (so it
+                # is mapped to some destination), but was not replicated yet
+                # (e.g. it is processed later in this round), then signal
+                # the caller that this dataset can be retried later, instead
+                # of making a standalone copy that would need rebasing.
+                my $originDs = $srcDataSet_origin;
+                $originDs =~ s/\@.*$//;
+                my $cb = $self->getDstDataSetForSrcDataSet;
+                my $mapped = $cb ? eval { $cb->($originDs, $dstName) } : undef;
+                if ($mapped && !$self->dataSetExists($dstDataSet)) {
+                    Mojo::Exception->throw(SYNCZBE_DEFERRED_PREFIX . "origin snapshot $srcDataSet_origin of $srcDataSet is not on destination yet (expected in $mapped)");
+                }
                 $self->zLog->warn("sendRecvSnapshots(): synczbe=on: could not find origin snapshot for equivalent of $srcDataSet on destination");
             }
         } elsif (!$srcDataSet_origin && !$self->dataSetExists($dstDataSet)) {
@@ -1107,12 +1137,16 @@ sub sendRecvSnapshots {
             # If the origin snapshot is not on that destination dataset, we
             # rename it instead.
             my $aligned = 0;
+            my @ambiguousTips;
             my ($srcRemote, $srcPath) = $splitHostDataSet->($srcDataSet);
             my ($srcParent) = $srcPath =~ /^(.*)\/[^\/]+$/;
             if (defined $dstParent && defined $srcParent) {
                 my $srcOrigins = eval { $self->listDataSetOrigins(($srcRemote ? "$srcRemote:" : '') . $srcParent) } // {};
                 my $dstOrigins = eval { $self->listDataSetOrigins(($remote ? "$remote:" : '') . $dstParent) } // {};
                 my @dstTips = grep { $_ ne $dstParent && $_ ne $dstDataSetPath && !defined($dstOrigins->{$_}) } sort keys %$dstOrigins;
+                # Several history owners on destination: we can not tell
+                # which one is the tip to align with (checked below)
+                @ambiguousTips = @dstTips if scalar(@dstTips) > 1;
 
                 if (scalar(@dstTips) == 1) {
                     my $dstTip = $dstTips[0];
@@ -1192,6 +1226,18 @@ sub sendRecvSnapshots {
                         $lastCommon = $found_src_snap;
                     }
                 }
+            }
+
+            # Layout sanity check (see contrib/synczbe): several candidate
+            # history owners on destination and no shared snapshot to tell
+            # which one to build upon. Receiving a full copy here would
+            # make yet another independent history, so refuse and explain.
+            if (!$lastCommon && scalar(@ambiguousTips)) {
+                Mojo::Exception->throw("ERROR: ambiguous layout on destination for $dstDataSetPath (source $srcDataSet): "
+                    . "found several datasets which own their history under $dstParent: "
+                    . join(', ', @ambiguousTips)
+                    . ", and none shares a snapshot with the source. Move the obsolete ones "
+                    . "away (e.g. 'zfs rename X X.bak') or promote the one to keep, then retry");
             }
         }
     }

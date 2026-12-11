@@ -266,6 +266,43 @@ eval {
 unlike(logText(), qr{^zfs rename .*\.bak}m,
     'synczbe=on: no rebase if the origin snapshot is not on destination');
 
+### Clone whose origin dataset is not on destination yet is postponed
+$zfs->getDstDataSetForSrcDataSet(sub { my $d = shift; $d =~ s/^tank/backup/; return $d; });
+setState(
+    'ds tank/ROOT/a - off default',
+    'snap tank/ROOT/a@s1',
+    'ds tank/ROOT/b tank/ROOT/a@s1 off default',
+    'snap tank/ROOT/b@s2',
+    'ds backup/ROOT - off default',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+};
+my $deferErr = $@;
+ok($zfs->isSynczbeDeferred($deferErr), 'synczbe=on: clone is postponed if its origin is not on destination yet');
+ok(!$zfs->isSynczbeDeferred('some other error'), 'isSynczbeDeferred ignores other errors');
+unlike(recvText(), qr/./, 'postponed clone is not sent as a standalone copy');
+$zfs->getDstDataSetForSrcDataSet(sub { return undef; });
+
+### Ambiguous layout on destination is refused with an explanation
+setState(
+    'ds tank/ROOT/n - off default',
+    'snap tank/ROOT/n@s9',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/x - off default',
+    'snap backup/ROOT/x@x1',
+    'ds backup/ROOT/y - off default',
+    'snap backup/ROOT/y@y1',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/n', 'backup/ROOT/n', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+};
+like($@, qr/ambiguous layout on destination.*backup\/ROOT\/x, backup\/ROOT\/y/,
+    'synczbe=on: several history owners on destination are refused with a message');
+unlike(recvText(), qr/./, 'ambiguous layout: nothing is received');
+
 ### Non-synczbe: no cloning, renaming, promoting, zoned changes
 setState(
     'ds tank/ROOT/a - off default',

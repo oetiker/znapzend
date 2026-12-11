@@ -691,7 +691,16 @@ my $sendRecvCleanup = sub {
         #also, we can disable individual children of recursive ZFS datasets
         #from being snapshot/sent by setting property "org.znapzend:enabled"
         #to "off" on them
-        for my $srcDataSet (@$srcSubDataSets){
+        # With synczbe=on, a clone may have to wait until its origin dataset
+        # is replicated (reported by sendRecvSnapshots() as a "deferred"
+        # error), so we make more passes over those, until no more progress
+        # is made. Other backup sets only make the first (and only) pass.
+        # (Body of the pass is not reindented, to keep the diff readable.)
+        my @pendingDataSets = @$srcSubDataSets;
+        my %deferredErrors;
+        SENDPASS: while (1) {
+        my @deferredDataSets;
+        for my $srcDataSet (@pendingDataSets){
             my $dstDataSet = $self->getDstDataSetForSrcDataSetInBackupSet($srcDataSet, $dst, $backupSet);
 
             my $autoCreation = $self->autoCreation;
@@ -1008,6 +1017,12 @@ my $sendRecvCleanup = sub {
                         );
                 };
                 if (my $err = $@){
+                    if (($backupSet->{synczbe} // 'off') eq 'on' && $self->zZfs->isSynczbeDeferred($err)) {
+                        $self->zLog->debug("sendRecvCleanup(): synczbe: postponing $srcDataSet until its origin is on destination: " . (blessed $err ? $err->message : $err));
+                        push (@deferredDataSets, $srcDataSet);
+                        $deferredErrors{$srcDataSet} = (blessed $err && $err->can('message')) ? $err->message : "$err";
+                    }
+                    else {
                     $thisSendFailed = 1;
                     if (blessed $err && $err->isa('Mojo::Exception')){
                         $self->zLog->warn($err->message);
@@ -1017,9 +1032,27 @@ my $sendRecvCleanup = sub {
                         $self->zLog->warn($err);
                         push (@sendFailed, $err);
                     }
+                    }
                 }
             }
         }
+
+        # Retry the postponed datasets if the last pass made any progress
+        # (some were handled), otherwise report what we had to give up on.
+        if (scalar(@deferredDataSets) && scalar(@deferredDataSets) < scalar(@pendingDataSets)) {
+            $self->zLog->debug("sendRecvCleanup(): synczbe: retrying " . scalar(@deferredDataSets) . " postponed dataset(s) for destination $dst");
+            @pendingDataSets = @deferredDataSets;
+            next SENDPASS;
+        }
+        for my $srcDataSet (@deferredDataSets) {
+            my $msg = $deferredErrors{$srcDataSet};
+            $msg =~ s/^DEFERRED\(synczbe\): //;
+            $self->zLog->warn($msg);
+            push (@sendFailed, $msg);
+            $thisSendFailed = 1;
+        }
+        last SENDPASS;
+        } # SENDPASS
 
         # do not destroy data sets on the destination, or run post-send-command, unless all operations have been successful
         next if ($thisSendFailed);
