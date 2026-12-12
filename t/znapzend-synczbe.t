@@ -199,7 +199,7 @@ setState(
     'snap backup/ROOT/a@s1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/new', 'backup/ROOT/new', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 like(logText(), qr{^zfs snapshot tank/ROOT/new\@znapzend-synczbe-\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$}m,
     'synczbe=on: a snapshot-less clone gets a seed snapshot');
 
@@ -211,7 +211,7 @@ setState(
     'snap backup/ROOT/a@s1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/new', 'backup/ROOT/new', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'off');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'off', '', '', 1);
 unlike(logText(), qr/^zfs snapshot /m, 'synczbe=off: no seed snapshot is made');
 
 ### New destination of a clone is made by an origin-aware receive
@@ -226,7 +226,7 @@ setState(
     'snap backup/ROOT/a@s1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 unlike(logText(), qr{^zfs clone backup/ROOT/a\@s1 backup/ROOT/b$}m,
     'synczbe=on: missing destination of a clone is not pre-created');
 like(recvText(), qr{recv .* -o origin=backup/ROOT/a\@s1 backup/ROOT/b},
@@ -248,7 +248,7 @@ setState(
     'snap backup/ROOT/b@s1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 my $t = logText();
 like($t, qr{^zfs rename backup/ROOT/b backup/ROOT/b\.bak$}m,
     'synczbe=on: standalone destination of a clone is moved to .bak');
@@ -277,7 +277,7 @@ setState(
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 };
 unlike(logText(), qr{^zfs rename .*\.bak}m,
     'synczbe=on: no rebase if the origin snapshot is not on destination');
@@ -293,7 +293,7 @@ setState(
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 };
 my $deferErr = $@;
 ok($zfs->isSynczbeDeferred($deferErr), 'synczbe=on: clone is postponed if its origin is not on destination yet');
@@ -314,7 +314,7 @@ setState(
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/n', 'backup/ROOT/n', 'dst_a',
-        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 };
 is($@, '', 'synczbe=on: a new family beside unrelated ones is not refused');
 unlike(logText(), qr/^zfs (clone|promote|rename) /m,
@@ -334,7 +334,7 @@ setState(
     'snap backup/ROOT/debian-1@t1 gd1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/debian-2', 'backup/ROOT/debian-2', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 like(logText(), qr{^zfs clone backup/ROOT/debian-1\@t1 backup/ROOT/debian-2$}m,
     'sibling fallback picks the dataset sharing the GUID, not the other family');
 unlike(logText(), qr{^zfs (clone|promote|rename|set|inherit|destroy) .*freebsd}m, 'other family is not touched');
@@ -351,7 +351,7 @@ setState(
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/n', 'backup/ROOT/n', 'dst_a',
-        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 };
 like($@, qr/ambiguous layout on destination.*backup\/ROOT\/x, backup\/ROOT\/y/,
     'synczbe=on: several related datasets on destination are refused with a message');
@@ -368,7 +368,7 @@ setState(
     'snap backup/ROOT/zz@renamed gs1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 like(recvText(), qr{recv .* -o origin=backup/ROOT/zz\@renamed backup/ROOT/b},
     'origin snapshot is found by GUID and used for receive despite other names');
 
@@ -383,7 +383,7 @@ setState(
     'snap backup/ROOT/a@s1 gOTHER',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 unlike(logText(), qr{^zfs clone }m,
     'same-named snapshot with a different GUID is not used for cloning');
 
@@ -425,7 +425,7 @@ ok($pos{'tank/ROOT/rootfs-1'} < $pos{'tank/ROOT/rootfs-2'}
 for my $ds (qw(rootfs-2 rootfs-2/var rootfs-2/var/pkg)) {
     eval {
         $zfs->sendRecvSnapshots("tank/ROOT/$ds", "backup/ROOT/$ds", 'dst_a',
-            'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+            'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
     };
     is($@, '', "synczbe=on: $ds is processed without errors");
 }
@@ -446,7 +446,7 @@ setState(
     'snap backup/ROOT/old.bak@t1 gk1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/up9f3', 'backup/ROOT/up9f3', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 unlike(logText(), qr{^zfs (clone|promote|rename) }m,
     '.bak leftover on destination (no such dataset on source) is not used');
 
@@ -488,7 +488,7 @@ setState(
     'snap backup/ROOT/debian.bak@t1 gb1',
 );
 $zfs->sendRecvSnapshots('tank/ROOT/debian.bak.x7Qz', 'backup/ROOT/debian.bak.x7Qz', 'dst_a',
-    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on');
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
 like(recvText(), qr{recv .* -o origin=backup/ROOT/debian\.bak\@t1 backup/ROOT/debian\.bak\.x7Qz},
     'source family named like .bak, with a random suffix, is received from its origin');
 
@@ -502,7 +502,7 @@ setState(
 );
 eval {
     $zfs->sendRecvSnapshots('tank/ROOT/b', 'backup/ROOT/b', 'dst_a',
-        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'off');
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'off', '', '', 1);
 };
 unlike(logText(), qr{^zfs (clone|rename|promote|set zoned|inherit) }m,
     'synczbe=off: no clone/rename/promote/zoned changes are made');
