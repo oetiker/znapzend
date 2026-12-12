@@ -739,7 +739,21 @@ my $sendRecvCleanup = sub {
                 # encryption root; pre-creating it would break the receive.
                 # Hence for sendRaw we do not create it here, but we also
                 # must not skip it - the send/recv below creates it.
-                if (!$autoCreation && !($self->zZfs->dataSetExists($dstDataSet))) {
+                #
+                # With synczbe=on a missing destination is expected, e.g.
+                # a new boot environment (the new history owner) which is
+                # to be made by cloning and promoting an older one on the
+                # destination, so that clones of it (sent later) can find
+                # their origin. Skipping it here would leave those clones
+                # without an origin. So we proceed if its parent exists
+                # (it is not a whole missing tree), and sendRecvSnapshots()
+                # decides how to create it.
+                my $synczbeCreates = 0;
+                if (!$autoCreation && ($backupSet->{synczbe} // 'off') eq 'on') {
+                    my ($dstParent) = $dstDataSet =~ /^(.*)\/[^\/]+$/;
+                    $synczbeCreates = 1 if (defined $dstParent && $self->zZfs->dataSetExists($dstParent));
+                }
+                if (!$autoCreation && !$synczbeCreates && !($self->zZfs->dataSetExists($dstDataSet))) {
                     my $errmsg = "sub-destination '" . $dstDataSet
                         . "' does not exist or is offline; ignoring it for this round... Consider "
                         . "running znapzend --autoCreation or "
