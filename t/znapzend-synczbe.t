@@ -450,6 +450,33 @@ $zfs->sendRecvSnapshots('tank/ROOT/up9f3', 'backup/ROOT/up9f3', 'dst_a',
 unlike(logText(), qr{^zfs (clone|promote|rename) }m,
     '.bak leftover on destination (no such dataset on source) is not used');
 
+### A new child with no origin: not created from scratch without autoCreation
+setState(
+    'ds tank/ROOT/rootfs-2 - off default',
+    'snap tank/ROOT/rootfs-2@t1 gn1',
+    'ds tank/ROOT/rootfs-2/newchild - off default',
+    'snap tank/ROOT/rootfs-2/newchild@t1 gn2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/rootfs-2 - off default',
+    'snap backup/ROOT/rootfs-2@t1 gn1',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/rootfs-2/newchild', 'backup/ROOT/rootfs-2/newchild', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 0);
+};
+like($@, qr/^NOT CREATED\(synczbe\): .*autoCreation is not enabled/,
+    'new child without origin, autoCreation off: refused with a clear error');
+unlike(recvText(), qr/recv/, 'new child, autoCreation off: nothing is received');
+ok($zfs->isSynczbeNotCreated($@), 'the error is recognized as "not created"');
+
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/rootfs-2/newchild', 'backup/ROOT/rootfs-2/newchild', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 1);
+};
+is($@, '', 'new child, autoCreation on: no error');
+like(recvText(), qr{recv .*backup/ROOT/rootfs-2/newchild},
+    'new child, autoCreation on: sent as a new dataset');
+
 ### A source family named "*.bak" is handled like any other (random suffixes too)
 setState(
     'ds tank/ROOT/debian.bak - off default',

@@ -48,6 +48,11 @@ has getDstDataSetForSrcDataSet => sub { return undef; };
 # round); callers can retry such datasets, see isSynczbeDeferred().
 use constant SYNCZBE_DEFERRED_PREFIX => 'DEFERRED(synczbe): ';
 
+# Prefix of the error for a missing destination dataset which synczbe could
+# not make by cloning, and which we must not create from scratch because
+# autoCreation was not enabled.
+use constant SYNCZBE_NOCREATE_PREFIX => 'NOT CREATED(synczbe): ';
+
 my $splitHostDataSet = sub {
     # When troubleshooting, set to 1:
     my $debugHere = 0;
@@ -470,6 +475,13 @@ sub listSnapshotGuids {
     close $fh;
 
     return \@result;
+}
+
+sub isSynczbeNotCreated {
+    my $self = shift;
+    my $err = shift;
+    my $msg = (blessed $err && $err->can('message')) ? $err->message : "$err";
+    return (index($msg, SYNCZBE_NOCREATE_PREFIX) == 0) ? 1 : 0;
 }
 
 sub isSynczbeDeferred {
@@ -966,6 +978,20 @@ sub sendRecvSnapshots {
     my $dstMbufferParam = shift // '';
     my @srcMbufferParamExtra = $srcMbufferParam ne '' ? shellwords($srcMbufferParam) : ();
     my @dstMbufferParamExtra = $dstMbufferParam ne '' ? shellwords($dstMbufferParam) : ();
+
+    # Is creation of missing destination datasets from scratch allowed?
+    # With synczbe=on a missing destination may still be made by cloning
+    # an equivalent of the source origin, but a full send of a dataset
+    # with no relation to anything on destination needs autoCreation.
+    # In practice for calls from delivered tools, the value is defaulted
+    # as 0 (off) and overridden by CLI flags `--(no)autoCreation` and
+    # if they are not passed -- by `dst_N_autocreation` property. Calls
+    # from `znapzend` tools pass it explicitly from those resolved values.
+    # Tests might however omit the shifted argument, so use the fallback
+    # with the old behavior of full send in this method (before the changes
+    # for synczbe which added consideration for this at all, previously it
+    # was handled by caller and sendRecvSnapshots() always sent if called).
+    my $autoCreation = shift // 1;
 
     my @recvOpt = $self->recvu ? qw(-u) : ();
     push @recvOpt, '-F' if $allowDestRollback;
@@ -1495,6 +1521,18 @@ sub sendRecvSnapshots {
                 $self->zLog->warn("sendRecvSnapshots(): dstDataSet did not exist yet, could not find which origin to clone it from (srcDataSet=$srcDataSet, lastCommon=$lastCommon, srcDataSet_origin=$srcDataSet_origin)");
             }
         }
+    }
+
+    # A missing destination which could not be made as a clone of anything
+    # (e.g. a child dataset which appeared in a boot environment after some
+    # iterations) would have to be sent from scratch as a new dataset. That
+    # is what autoCreation is for, so without it we refuse and report.
+    if ($synczbe eq 'on' && !$autoCreation && !defined $recvOrigin
+        && !$self->dataSetExists($dstDataSet)) {
+        Mojo::Exception->throw(SYNCZBE_NOCREATE_PREFIX
+            . "destination dataset $dstDataSet for $srcDataSet does not exist and could not be created as a clone "
+            . "of any existing destination snapshot; not sending it as a new dataset from scratch because "
+            . "autoCreation is not enabled (enable it, or create/clone the dataset on destination manually)");
     }
 
     push @recvOpt, '-o', "origin=$recvOrigin" if defined $recvOrigin;

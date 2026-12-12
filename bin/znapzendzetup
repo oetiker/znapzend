@@ -951,7 +951,16 @@ dataset is used instead (its counterpart is found by guid, so it does not
 matter which of the datasets was promoted on either side). Matching by
 guid costs some more B<zfs list> calls, notably for remote destinations.
 A child which exists only in the new
-environment has no origin and is sent as a standalone copy. If a parent
+environment (e.g. appeared after some iterations with a rootfs) has no
+origin to be cloned from. It is B<not> sent as a new dataset from scratch
+unless B<--autoCreation> is enabled for the backup set or the run:
+without it, znapzend logs a loud "NEW DATASET NOT REPLICATED" warning,
+lists it among the errors in the summary at the end (so the cleanup of
+source snapshots of that backup set is suspended, as for any failed send),
+and the rest of the datasets are processed as usual. With B<synczbe=on>
+and no B<autoCreation>, missing destination datasets are created only by
+cloning (and promoting) from an existing equivalent snapshot on the
+destination, and only if their parent dataset exists there. If a parent
 is replicated but a child fails, they can be out of step until the next
 run. Datasets with B<synczbe=off> (the default) are processed as without
 this option.

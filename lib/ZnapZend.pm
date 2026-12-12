@@ -992,7 +992,8 @@ my $sendRecvCleanup = sub {
                                                     $backupSet->{snapSendFilter}, $lastSnapshotToSee,
                                                     ( $backupSet->{"dst_$key" . '_justCreated'} ? 1 : ($doPromote > 1 ? $doPromote : undef ) ),
                                                     $backupSet->{synczbe},
-                                                    $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'}
+                                                    $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'},
+                                                    $autoCreation
                                                 );
                                         } else {
                                             $self->zLog->debug("sendRecvCleanup() [--since mode]: We considered --since='" . $self->since . "' and did not find reasons to use sendRecvSnapshots() explicitly to make it appear in $dstDataSet");
@@ -1026,11 +1027,22 @@ my $sendRecvCleanup = sub {
                             $backupSet->{snapSendFilter}, undef,
                             ( $backupSet->{"dst_$key" . '_justCreated'} ? 1 : undef ),
                             $backupSet->{synczbe},
-                            $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'}
+                            $backupSet->{src_mbuffer_param}, $backupSet->{"dst_$key" . '_mbuffer_param'},
+                            $autoCreation
                             );
                     };
                     if (my $err = $@){
-                        if (($backupSet->{synczbe} // 'off') eq 'on' && $self->zZfs->isSynczbeDeferred($err)) {
+                        if ($self->zZfs->isSynczbeNotCreated($err)) {
+                            # Loudly report a new dataset which was not created from scratch
+                            # because autoCreation is off; listed in the end summary of errors.
+                            my $m = (blessed $err && $err->can('message')) ? $err->message : "$err";
+                            $m =~ s/^NOT CREATED\(synczbe\): //;
+                            $m = "WARNING: synczbe: NEW DATASET NOT REPLICATED: $m";
+                            $self->zLog->warn($m);
+                            $thisSendFailed = 1;
+                            push (@sendFailed, $m);
+                        }
+                        elsif (($backupSet->{synczbe} // 'off') eq 'on' && $self->zZfs->isSynczbeDeferred($err)) {
                             $self->zLog->debug("sendRecvCleanup(): synczbe: postponing $srcDataSet until its origin is on destination: " . (blessed $err ? $err->message : $err));
                             push (@deferredDataSets, $srcDataSet);
                             $deferredErrors{$srcDataSet} = (blessed $err && $err->can('message')) ? $err->message : "$err";

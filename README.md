@@ -628,6 +628,12 @@ With `synczbe`, a boot environment with children (e.g. `rpool/ROOT/rootfs-1`,
 dataset by dataset: clones are made from their origins' counterparts on the
 destination, origins first. See the `znapzendzetup` manual for details.
 
+A new child dataset which has no origin to be cloned from (e.g. something
+like a `rpool/ROOT/rootfs-8/opt` introduced after some iterations about
+OS upgrade and disk layout) is not arbitrarily sent as a new dataset from
+scratch unless `--autoCreation` is enabled. In that case it is reported
+with a loud warning and listed among the errors in the end-of-run summary.
+
 In case you tinkered with ZFS attributes that store ZnapZend retention
 policies, or potentially if you have a severe version mismatch of ZnapZend
 (e.g. update from a PoC or very old version), ```znapzendzetup list``` is
