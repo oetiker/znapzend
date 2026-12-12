@@ -172,6 +172,26 @@ my $scrubZpool = sub {
     return 1;
 };
 
+my $liveDataSetExists = sub {
+    # Ask $remote (or the local host if undef) whether the live dataset
+    # (filesystem or volume) $dataSet exists.
+    my $self = shift;
+    my $remote = shift;
+    my $dataSet = shift;
+
+    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs list -H -o name -t), 'filesystem,volume', $dataSet]);
+
+    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
+    open my $dataSets, '-|', @ssh
+        or Mojo::Exception->throw('ERROR: cannot get datasets'
+            . ($remote ? " on $remote" : ''));
+
+    my @dataSets = <$dataSets>;
+    chomp(@dataSets);
+
+    return grep { $dataSet eq $_ } @dataSets;
+};
+
 ### public methods ###
 sub dataSetExists {
     # Note: Despite the "dataset" in the name, this routine only asks about
@@ -185,17 +205,28 @@ sub dataSetExists {
     return 0 if !$dataSet;
 
     ($remote, $dataSet) = $splitHostDataSet->($dataSet);
-    my @ssh = $self->$buildRemote($remote, [@{$self->priv}, qw(zfs list -H -o name -t), 'filesystem,volume', $dataSet]);
+    return $self->$liveDataSetExists($remote, $dataSet);
+}
 
-    print STDERR '# ' . join(' ', @ssh) . "\n" if $self->debug;
-    open my $dataSets, '-|', @ssh
-        or Mojo::Exception->throw('ERROR: cannot get datasets'
-            . ($remote ? " on $remote" : ''));
+sub poolOfDataSetExists {
+    # Check whether the pool holding "[[user@]host:]pool/path" is
+    # accessible, e.g. before auto-creating that dataset. The remote
+    # part is split off the full name first: a bare "user@host:pool"
+    # would be read by $splitHostDataSet as a local pool root dataset
+    # with a snapshot name (see the comments there), so we must not
+    # build such a string and split it again.
+    my $self = shift;
+    my $dataSet = shift;
 
-    my @dataSets = <$dataSets>;
-    chomp(@dataSets);
+    return 0 if !$dataSet;
 
-    return grep { $dataSet eq $_ } @dataSets;
+    my ($remote, $dataSetPath) = $splitHostDataSet->($dataSet);
+    return 0 if !defined($dataSetPath);
+
+    my ($zpool) = $dataSetPath =~ m{^([^/]+)/};
+    return 0 if !$zpool;
+
+    return $self->$liveDataSetExists($remote, $zpool);
 }
 
 sub snapshotExists {

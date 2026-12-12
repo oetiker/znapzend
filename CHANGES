@@ -30,6 +30,11 @@ znapzend (0.23.7) UNRELEASED; urgency=medium
     arguments to mbuffer (e.g. `-R` to rate-limit), backed by the general
     `mbuffer_param` property and per-direction `src_mbuffer_param` /
     `dst_<key>_mbuffer_param` properties -- @stuckj
+  * Fixed `--autoCreation` for destinations written as
+    `user@host:pool/...`: the destination was never created, and every run
+    logged "cannot open 'user@host:pool': snapshot delimiter '@' is not
+    expected here" and "does not exist or is offline; ignoring it for this
+    round..." and suspended source cleanup (#710) -- @zaucker
 
  -- github-actions[bot] <github-actions[bot]@users.noreply.github.com>  Mon, 06 Jul 2026 19:52:39 +0000
 

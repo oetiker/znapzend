@@ -138,4 +138,25 @@ do 'znapzend' or die "ERROR: loading program znapzend $@\n";
         'raw without autoCreation skips the missing destination (no recv)');
 }
 
+### Pool check for a "user@host:pool/..." destination (#710) ##############
+# autoCreation first checks that the destination pool is accessible. For a
+# remote destination the user@host part must be split off before the pool
+# name is taken: a bare "root@remote:remote" reads as a local pool root
+# dataset with a snapshot name, so checking that string can never succeed.
+{
+    my $zZFS = ZnapZend::ZFS->new();
+    ok(!$zZFS->dataSetExists('root@remote:remote'),
+        'a bare user@host:pool string is not a usable pool check (#710)');
+    ok($zZFS->poolOfDataSetExists('root@remote:remote/notyet'),
+        'pool of a missing user@host:pool/ds destination is found on the remote');
+    ok($zZFS->poolOfDataSetExists('remote:remote/notyet'),
+        'pool of a missing host:pool/ds destination is found on the remote');
+    ok($zZFS->poolOfDataSetExists('backup/destfail'),
+        'pool of a missing local destination is found');
+    ok(!$zZFS->poolOfDataSetExists('root@remote:nosuchpool/ds'),
+        'a missing remote pool is reported as missing');
+    ok(!$zZFS->poolOfDataSetExists('backup'),
+        'a destination without a path below the pool gives no pool to check');
+}
+
 done_testing;

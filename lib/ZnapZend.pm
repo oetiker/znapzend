@@ -427,10 +427,8 @@ my $refreshBackupPlans = sub {
                     # feature sendRaw, receiving a raw encrypted stream
                     # is not supported on unencrypted datasets
                     if ($autoCreation && !$self->sendRaw) {
-                        my ($zpool) = $backupSet->{"dst_$key"} =~ /(^[^\/]+)\//;
-
                         # check if we can access destination zpool, if so create parent dataset
-                        $self->zZfs->dataSetExists($zpool) && do {
+                        $self->zZfs->poolOfDataSetExists($backupSet->{"dst_$key"}) && do {
                             $self->zLog->info("creating destination dataset '" . $backupSet->{"dst_$key"} . "'...");
 
                             $backupSet->{"dst_$key" . '_valid'} =
@@ -598,13 +596,11 @@ my $sendRecvCleanup = sub {
                 # feature sendRaw, receiving a raw encrypted stream
                 # is not supported on unencrypted datasets
                 if ($autoCreation && !$self->sendRaw) {
-                    my ($zpool) = $backupSet->{"dst_$key"} =~ /(^[^\/]+)\//;
-
                     # check if we can access destination zpool, if so -
                     # create parent dataset (e.g. this backupSet root;
                     # note that if we recurse into children that may be
                     # absent, they are treated separately below)
-                    $self->zZfs->dataSetExists($zpool) && do {
+                    $self->zZfs->poolOfDataSetExists($backupSet->{"dst_$key"}) && do {
                         $self->zLog->info("creating destination dataset '" . $backupSet->{"dst_$key"} . "'...");
 
                         $backupSet->{"dst_$key" . '_valid'} =
