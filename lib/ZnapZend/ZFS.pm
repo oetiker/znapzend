@@ -1052,10 +1052,11 @@ sub sendRecvSnapshots {
         return @res;
     };
 
-    # If a standalone destination was moved away to be rebased as a clone (see
-    # below), but we failed to deliver the replacement, put the old one back
-    # (if there is no new dataset made meanwhile).
+    # If a destination was moved away to be rebased as a clone (see below),
+    # but we failed to deliver the replacement, put the old one back (if there
+    # is no new dataset made in the meanwhile).
     my $rebasedBackup;
+    my $recvOrigin;
     my $rollbackRebase = sub {
         return if !$rebasedBackup || $self->noaction;
         return if $self->dataSetExists($dstDataSet);
@@ -1220,6 +1221,36 @@ sub sendRecvSnapshots {
             if ($dst_origin_snap) {
                 $self->zLog->debug("sendRecvSnapshots(): synczbe=on: found origin snapshot $dst_origin_snap on destination");
                 $lastCommon = $srcDataSet_origin;
+
+                # A clone created by clone+promote to restore the source tree
+                # has no snapshots of its own yet. zfs recv cannot write the
+                # first stream into that pre-created clone, so preserve it
+                # and let an origin-aware receive create its replacement.
+                my $dstOrigin = $self->getDataSetOrigin($dstDataSet);
+                if ($dstOrigin && $dstOrigin ne '-'
+                    && !@{$self->listSnapshots($dstDataSet, qr/.*/, undef)}) {
+                    $rebasedBackup = $dstDataSetPath . '.bak';
+                    $rebasedBackup .= '.' . time()
+                        if $self->dataSetExists(($remote ? "$remote:" : '') . $rebasedBackup);
+                    $self->zLog->debug("sendRecvSnapshots(): synczbe=on: preserving empty destination clone $dstDataSetPath as $rebasedBackup before origin-aware receive");
+                    my $rebaseOk = eval {
+                        $zoned->(sub {
+                            $self->$runZfsCmd($remote, ['rename', $dstDataSetPath, $rebasedBackup],
+                                "ERROR: cannot rename $dstDataSetPath to $rebasedBackup");
+                            $self->$zonedForget($remote, $dstDataSetPath);
+                            $self->$runZfsCmd($remote, ['inherit', 'zoned', $rebasedBackup],
+                                "ERROR: cannot inherit 'zoned' on $rebasedBackup");
+                        });
+                        1;
+                    };
+                    if (!$rebaseOk) {
+                        my $err = $@;
+                        $rollbackRebase->();
+                        die $err;
+                    }
+                    my ($originRemote, $originPath) = $splitHostDataSet->($dst_origin_snap);
+                    $recvOrigin = $originPath;
+                }
             } else {
                 # If the origin dataset is a part of this backup set (so it
                 # is mapped to some destination), but was not replicated yet
@@ -1357,14 +1388,55 @@ sub sendRecvSnapshots {
             # Otherwise, look for existing destination datasets under the same
             # parent that share a snapshot with the source: matched by GUID,
             # so same-named snapshots of unrelated families do not count.
+            # For a missing child dataset, also search the enclosing backup
+            # tree: its matching history may currently be under another boot
+            # environment (e.g. the previous environment's /var dataset).
             # The sibling sharing the newest snapshot of the source wins; if
             # several share that very snapshot (e.g. an older copy kept as
             # ".bak" is not counted unless source has such a name too, but
             # two live copies are), we can not
             # tell which one is right and refuse to guess.
             if (defined $dstParent && !$aligned) {
-                my $existingDst = eval { $self->listDataSets($remote, $dstParent, 1) };
-                if ($existingDst && ref($existingDst) eq 'ARRAY') {
+                my @searchRoots = ($dstParent);
+                if (!$self->dataSetExists($dstDataSet)) {
+                    my $mapDstDataSet = $self->getDstDataSetForSrcDataSet;
+                    my $srcRoot = $srcDataSet;
+                    my $mappedSearchRoot;
+                    if ($mapDstDataSet) {
+                        while ($srcRoot =~ /^(.*)\/[^\/]+$/) {
+                            $srcRoot = $1;
+                            my $mapped = eval { $mapDstDataSet->($srcRoot, $dstName) };
+                            last if !$mapped;
+                            my ($mappedRemote, $mappedPath) = $splitHostDataSet->($mapped);
+                            last if ($mappedRemote // '') ne ($remote // '');
+                            $mappedSearchRoot = $mappedPath;
+                        }
+                    }
+
+                    if ($mappedSearchRoot) {
+                        push @searchRoots, $mappedSearchRoot;
+                    } else {
+                        # Direct callers may not provide the mapping callback;
+                        # retain a small nearby search in that case.
+                        my $root = $dstParent;
+                        for (1 .. 2) {
+                            ($root) = $root =~ /^(.*)\/[^\/]+$/;
+                            last if !defined($root) || $root !~ /\//;
+                            push @searchRoots, $root;
+                        }
+                    }
+                }
+
+                my (@existingDst, %seenDst);
+                for my $root (@searchRoots) {
+                    my $underRoot = eval { $self->listDataSets($remote, $root, 1) };
+                    next if !$underRoot || ref($underRoot) ne 'ARRAY';
+                    for my $dataset (@$underRoot) {
+                        push @existingDst, $dataset if !$seenDst{$dataset}++;
+                    }
+                }
+
+                if (@existingDst) {
                     my @srcPairs = @{$self->listSnapshotGuids($srcDataSet)};
                     my %srcIndex;
                     for my $i (0 .. $#srcPairs) { $srcIndex{$srcPairs[$i][1]} = $i; }
@@ -1373,7 +1445,7 @@ sub sendRecvSnapshots {
                     my $found_src_snap = undef;
                     my $found_idx = -1;
                     my @found_siblings;
-                    for my $sibling (@$existingDst) {
+                    for my $sibling (@existingDst) {
                         next if $sibling eq $dstParent;
                         next if $sibling eq $dstDataSetPath;
                         next if $isBackupLeftover->($sibling);
@@ -1482,7 +1554,6 @@ sub sendRecvSnapshots {
     # If we are using synczbe and found a common ancestor that is NOT on
     # the destination dataset itself, but exists elsewhere on the destination
     # pool, receive into a clone of its equivalent destination snapshot.
-    my $recvOrigin;
     if (!$self->dataSetExists($dstDataSet) && $synczbe eq 'on' && $lastCommon && $lastCommon =~ /\@/) {
         # Re-evaluate, in case something changed; rely on freshest possible data:
         my $srcDataSet_origin = $self->getDataSetOrigin($srcDataSet);

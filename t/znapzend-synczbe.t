@@ -450,6 +450,120 @@ $zfs->sendRecvSnapshots('tank/ROOT/up9f3', 'backup/ROOT/up9f3', 'dst_a',
 unlike(logText(), qr{^zfs (clone|promote|rename) }m,
     '.bak leftover on destination (no such dataset on source) is not used');
 
+### A missing child history owner can be based on its counterpart under another boot environment
+$zfs->getDstDataSetForSrcDataSet(sub { my $d = shift; $d =~ s/^tank/backup/; return $d; });
+setState(
+    'ds tank/ROOT - off default',
+    'ds tank/ROOT/rootfs-1 - off default',
+    'ds tank/ROOT/rootfs-1/var - off default',
+    'snap tank/ROOT/rootfs-1/var@up1 gvar1',
+    'ds tank/ROOT/rootfs-2 - off default',
+    'ds tank/ROOT/rootfs-2/var - off default',
+    'snap tank/ROOT/rootfs-2/var@up1 gvar1',
+    'snap tank/ROOT/rootfs-2/var@up2 gvar2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/rootfs-1 - off default',
+    'ds backup/ROOT/rootfs-1/var - off default',
+    'snap backup/ROOT/rootfs-1/var@up1 gvar1',
+    'ds backup/ROOT/rootfs-2 - off default',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/rootfs-2/var', 'backup/ROOT/rootfs-2/var', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 0);
+};
+is($@, '', 'missing child history owner is recovered from a matching sibling child');
+like(logText(), qr{^zfs clone backup/ROOT/rootfs-1/var\@up1 backup/ROOT/rootfs-2/var$}m,
+    'missing child history owner is cloned from its counterpart under another boot environment');
+like(logText(), qr{^zfs promote backup/ROOT/rootfs-2/var$}m,
+    'new child history owner is promoted');
+like(recvText(), qr{recv .*backup/ROOT/rootfs-2/var},
+    'new child history owner receives its increment');
+$zfs->getDstDataSetForSrcDataSet(sub { return undef; });
+
+### A deeply nested missing history owner is based on the configured backup-set root
+$zfs->getDstDataSetForSrcDataSet(sub {
+    my $d = shift;
+    return undef if $d !~ /^tank\/ROOT(?:\/|$)/;
+    $d =~ s/^tank\/ROOT/backup\/ROOT/;
+    return $d;
+});
+setState(
+    'ds tank/ROOT - off default',
+    'ds tank/ROOT/rootfs-1 - off default',
+    'ds tank/ROOT/rootfs-1/var - off default',
+    'ds tank/ROOT/rootfs-1/var/pkg - off default',
+    'ds tank/ROOT/rootfs-1/var/pkg/cache - off default',
+    'snap tank/ROOT/rootfs-1/var/pkg/cache@up1 gcache1',
+    'ds tank/ROOT/rootfs-2 - off default',
+    'ds tank/ROOT/rootfs-2/var - off default',
+    'ds tank/ROOT/rootfs-2/var/pkg - off default',
+    'ds tank/ROOT/rootfs-2/var/pkg/cache - off default',
+    'snap tank/ROOT/rootfs-2/var/pkg/cache@up1 gcache1',
+    'snap tank/ROOT/rootfs-2/var/pkg/cache@up2 gcache2',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/rootfs-1 - off default',
+    'ds backup/ROOT/rootfs-1/var - off default',
+    'ds backup/ROOT/rootfs-1/var/pkg - off default',
+    'ds backup/ROOT/rootfs-1/var/pkg/cache - off default',
+    'snap backup/ROOT/rootfs-1/var/pkg/cache@up1 gcache1',
+    'ds backup/ROOT/rootfs-2 - off default',
+    'ds backup/ROOT/rootfs-2/var - off default',
+    'ds backup/ROOT/rootfs-2/var/pkg - off default',
+);
+$zfs->sendRecvSnapshots('tank/ROOT/rootfs-2/var/pkg/cache',
+    'backup/ROOT/rootfs-2/var/pkg/cache', 'dst_a',
+    'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 0);
+like(logText(), qr{^zfs clone backup/ROOT/rootfs-1/var/pkg/cache\@up1 backup/ROOT/rootfs-2/var/pkg/cache$}m,
+    'deeply nested history owner is cloned from the matching dataset in another boot environment');
+like(logText(), qr{^zfs promote backup/ROOT/rootfs-2/var/pkg/cache$}m,
+    'deeply nested history owner is promoted');
+like(recvText(), qr{recv .*backup/ROOT/rootfs-2/var/pkg/cache},
+    'deeply nested history owner receives its increment');
+$zfs->getDstDataSetForSrcDataSet(sub { return undef; });
+
+### An empty destination deep child clone is replaced by an origin-aware receive
+$zfs->getDstDataSetForSrcDataSet(sub {
+    my $d = shift;
+    return undef if $d !~ /^tank\/ROOT(?:\/|$)/;
+    $d =~ s/^tank\/ROOT/backup\/ROOT/;
+    return $d;
+});
+setState(
+    'ds tank/ROOT - off default',
+    'ds tank/ROOT/rootfs-2 - off default',
+    'ds tank/ROOT/rootfs-2/var - off default',
+    'ds tank/ROOT/rootfs-2/var/pkg - off default',
+    'ds tank/ROOT/rootfs-2/var/pkg/cache - off default',
+    'snap tank/ROOT/rootfs-2/var/pkg/cache@common gcache1',
+    'ds tank/ROOT/rootfs-1 - off default',
+    'ds tank/ROOT/rootfs-1/var - off default',
+    'ds tank/ROOT/rootfs-1/var/pkg - off default',
+    'ds tank/ROOT/rootfs-1/var/pkg/cache tank/ROOT/rootfs-2/var/pkg/cache@common off default',
+    'snap tank/ROOT/rootfs-1/var/pkg/cache@child1 gcache2',
+    'snap tank/ROOT/rootfs-1/var/pkg/cache@child2 gcache3',
+    'ds backup/ROOT - off default',
+    'ds backup/ROOT/rootfs-2 - off default',
+    'ds backup/ROOT/rootfs-2/var - off default',
+    'ds backup/ROOT/rootfs-2/var/pkg - off default',
+    'ds backup/ROOT/rootfs-2/var/pkg/cache - off default',
+    'snap backup/ROOT/rootfs-2/var/pkg/cache@common gcache1',
+    'ds backup/ROOT/rootfs-1 - off default',
+    'ds backup/ROOT/rootfs-1/var - off default',
+    'ds backup/ROOT/rootfs-1/var/pkg - off default',
+    'ds backup/ROOT/rootfs-1/var/pkg/cache backup/ROOT/rootfs-2/var/pkg/cache@common off default',
+);
+eval {
+    $zfs->sendRecvSnapshots('tank/ROOT/rootfs-1/var/pkg/cache',
+        'backup/ROOT/rootfs-1/var/pkg/cache', 'dst_a',
+        'off', '1G', 'off', '1G', qr/.*/, undef, undef, 'on', '', '', 0);
+};
+is($@, '', 'empty destination deep child clone is recreated without an error');
+like(logText(), qr{^zfs rename backup/ROOT/rootfs-1/var/pkg/cache backup/ROOT/rootfs-1/var/pkg/cache\.bak$}m,
+    'empty destination deep child clone is preserved as a backup before recreation');
+like(recvText(), qr{recv .* -o origin=backup/ROOT/rootfs-2/var/pkg/cache\@common backup/ROOT/rootfs-1/var/pkg/cache},
+    'deep source child clone is recreated with an origin-aware receive');
+$zfs->getDstDataSetForSrcDataSet(sub { return undef; });
+
 ### A new child with no origin: not created from scratch without autoCreation
 setState(
     'ds tank/ROOT/rootfs-2 - off default',
