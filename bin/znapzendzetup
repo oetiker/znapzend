@@ -33,7 +33,7 @@ sub dumpProperties {
                 }
             }
             else{
-                printf("%16s = %s\n",$opt,$backupSet->{$opt});
+                printf("%16s = %s\n",$opt,$backupSet->{$opt} // '<undef>');
             }
         }
         print "\n";
@@ -137,7 +137,7 @@ sub parseArguments {
             $state = '';
             next;
         };
-        die "ERROR: don't know what to do with $_. check the syntax\n";
+        die "ERROR: don't know what to do with $_. Check the syntax (did you specify SRC or DST where appropriate?)\n";
     }
 
     #check if we have a valid source as this is crucial
@@ -207,11 +207,12 @@ sub main {
     for ($mainOpt){
 
     /^create$/ && do {
-        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(recursive|r donotask mbuffer=s mbuffersize=s mbufferparam=s),
+        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(recursive|r synczbe donotask mbuffer=s mbuffersize=s mbufferparam=s),
             qw(tsformat=s pre-snap-command=s post-snap-command=s send-delay=i))) or exit 1;
 
         $cfg{enabled}       = 'on';
         $cfg{recursive}     = $opts->{recursive}            ? 'on' : 'off';
+        $cfg{synczbe}       = $opts->{synczbe}              ? 'on' : 'off';
         $cfg{mbuffer}       = $opts->{mbuffer}             || 'off';
         $cfg{mbuffer_size}  = $opts->{mbuffersize}         || '1G';
         # Only store mbuffer_param when actually given - an empty value is the
@@ -321,13 +322,15 @@ sub main {
             last;
         }
 
-        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(donotask recursive=s mbuffer=s mbuffersize=s mbufferparam=s),
+        GetOptions($opts, (@ROOT_EXEC_OPTIONS, qw(donotask recursive=s synczbe=s mbuffer=s mbuffersize=s mbufferparam=s),
             qw(tsformat=s pre-snap-command=s post-snap-command=s send-delay=i))) or exit 1;
 
         my $backupSet = parseArguments(\@ARGV);
 
         $backupSet->{recursive}     = $opts->{recursive}
             if $opts->{recursive} && $opts->{recursive} =~ /^(?:on|off)$/;
+        $backupSet->{synczbe}       = $opts->{synczbe}
+            if $opts->{synczbe} && $opts->{synczbe} =~ /^(?:on|off)$/;
         $backupSet->{mbuffer}       = $opts->{mbuffer}             if $opts->{mbuffer};
         $backupSet->{mbuffer_size}  = $opts->{mbuffersize}         if $opts->{mbuffersize};
         $backupSet->{mbuffer_param} = $opts->{mbufferparam}        if defined $opts->{mbufferparam};
@@ -624,7 +627,8 @@ following:
 
 and where 'command' and its unique options is one of the following:
 
-    create  [--recursive] [--mbuffer=<path>[:<port>]] [--mbuffersize=<size>] \
+    create  [--recursive] [--synczbe] \
+            [--mbuffer=<path>[:<port>]] [--mbuffersize=<size>] \
             [--mbufferparam=<args>] \
             [--pre-snap-command=<command>] \
             [--post-snap-command=<command>] \
@@ -646,7 +650,7 @@ and where 'command' and its unique options is one of the following:
 
     delete  [--dst=key] <src_dataset>
 
-    edit    [--recursive=on|off] \
+    edit    [--recursive=on|off] [--synczbe=on|off]  \
             [--mbuffer=<path>[:<port>]|off] [--mbuffersize=<size>] \
             [--mbufferparam=<args>] \
             [--pre-snap-command=<command>|off] \
@@ -687,7 +691,7 @@ and where 'command' and its unique options is one of the following:
 
 =head1 DESCRIPTION
 
-Use znapzendsetup to configure your backup tasks. The cli is modled after
+Use znapzendsetup to configure your backup tasks. The cli is modeled after
 the zfs commandline.
 
 After modifying the configuration, send a HUP signal to your znapzend daemon
@@ -776,6 +780,242 @@ a different pool) or remote.
 
 When adding multiple B<DST> entries, each will get labeled for later
 identification, optionally you can specify your own label.
+
+By default, you can enable the backup schedule for a particular dataset,
+however it is often more useful to enable B<--recursive> mode to cover
+any child datasets (including those that appear later). To exclude some
+sub-trees from backup, you can set B<enabled=off> on those descendant
+datasets (technically, a recursive snapshot will be made for the parent,
+and then those for excluded datasets removed before sending increments
+to the destination). For example, this can be useful to recursively
+backup all home directories starting from B<rpool/export/home> and then
+avoid backing up locations like a certain user's B<.ccache> directory.
+
+An interesting niche option is B<synczbe>, useful for datasets (or trees
+thereof) with operating environments -- main system, containers, maybe
+virtual machine disks. As those environments are upgraded over time,
+many OS workflows are prepared to B<zfs clone> an existing filesystem
+tree, install packages or apply patches into the clone, and B<zfs promote>
+it to become the new state of the file system (and the new "owner" of the
+snapshot and clone history) to reboot into. The B<synczbe> option allows
+znapzend to align with such workflow by applying equivalent operations
+to clone and promote datasets on the backup destination.
+
+A few warnings are in order:
+
+=over
+
+=item *
+
+The B<synczbe=on> setting B<does not> imply a B<recursive=on> setting,
+although it inherently relies on that to do useful work. You should set
+it as well on the "container" (like B<rpool/ROOT>) or in its upstream
+dataset which defines your "backup schedule" (like B<rpool> itself
+for this example, although usually you would have better-targeted
+locations) on the source system.
+
+Compared to operation without the setting, B<synczbe=on> only changes
+the processing order of the dataset list selected recursively with
+B<zfs list -r> so that clone origins are handled first.
+
+You would see a non-fatal warning when B<synczbe> is enabled but the
+effective B<recursive> setting is not B<on>, because child datasets
+with actual boot environments are not processed by that backup set.
+
+=item *
+
+The B<synczbe=on> setting should be configured on source as close as
+possible to the datasets which comprise a ZFS Boot Environment "family"
+(like B<rpool/ROOT/rootfs*> datasets related by cloning as an operating
+system is upgraded over time), so the setting should typically be
+configured on their "container" (like B<rpool/ROOT>) to avoid the
+impact of the implied points below on common singular datasets.
+
+The B<synczbe=on> setting B<may> be set on a "container" which is not
+the same source dataset which defines your "backup schedule", but an
+intermediate one.
+
+=item *
+
+The B<synczbe=on> setting configured on source datasets does imply that
+the B<sendIntermediate> logic is always enabled for these datasets, because
+the snapshot naming patterns of OS tools should not match those created
+and automatically removed by B<znapzend> for usual iterative operations.
+
+Such snapshots are sent to the destination, but are not removed by the
+retention policy of B<znapzend> (it only handles names matching its own
+patterns). This applies to snapshots made by any other tool or by hand,
+and they are kept on both the source and the destination until B<you>
+remove them; if they are numerous, you may also have to clean up the
+clones they belong to (being their origins), as a snapshot which is the
+origin of a clone dataset can not be destroyed by itself.
+
+=item *
+
+It also implies that a limited form of B<autoCreation> logic is always
+enabled for destination datasets, as long as they appear as a ZFS clone
+from an existing (earlier backed-up) dataset in the ZBE family.
+
+=back
+
+In detail, for datasets with B<synczbe=on> znapzend will (see also
+B<contrib/synczbe> script in the source code for a shell prototype):
+
+=over
+
+=item *
+
+If the source dataset is a clone and there is no common snapshot with the
+destination, use the origin snapshot of the clone as the starting point,
+find its copy on the destination and B<zfs clone> it there, then send the
+increment. If the source is the new history owner (it was promoted) and
+the destination dataset is absent (or is still a clone), the dataset on
+the destination is also promoted.
+
+=item *
+
+If the destination has a single history owner dataset (not a clone) next
+to the missing destination of the current dataset, and on the source that
+older dataset is a clone of the current one (the usual result of a clone
+followed by promotion), then it is cloned from the origin snapshot and
+promoted on the destination under the new name, so that the histories on
+the source and the destination are owned by same-named datasets. If the
+origin snapshot is not available on that destination dataset, it is
+renamed instead.
+
+=item *
+
+If a destination dataset exists but is standalone (it has no origin, e.g.
+it was auto-created by an earlier backup) while the source is a clone of
+a snapshot that is available on the destination, the old destination is
+renamed to B<.bak> (and is not destroyed, it is up to you to remove it
+when no longer needed) and a destination clone is made and updated in its
+place. If this fails, the old dataset is renamed back.
+
+=item *
+
+If the source dataset is a fresh clone that has no snapshots yet, a seed
+snapshot named like B<znapzend-synczbe-YYYY-MM-DDTHH:MM:SSZ> is created
+to be sent (it is not removed by retention policy of znapzend).
+
+=item *
+
+If the B<zoned> property is enabled on the destination dataset or its
+parent (e.g. a zone root on illumos), it is disabled for the duration of
+the clone, rename, promote and receive operations (which could fail
+otherwise) and then restored to the original value or inheritance, also
+if the operation fails or znapzend is interrupted.
+
+=item *
+
+In a recursive backup set, datasets which are origins of clones are
+processed first, so the origin snapshots are on the destination when the
+clones are handled. If an origin which is a part of the backup set is not
+on the destination yet, the clone is postponed and retried after the other
+datasets of the same round, as long as each pass makes any progress; what
+still can not be sent is reported as a failure of that destination (and
+would be tried again during the next run).
+
+=item *
+
+Snapshots on the source and destination are matched by their ZFS B<guid>
+property (which is preserved by send/receive), and not by names: dataset
+names change with B<zfs rename> and B<zfs promote> (the snapshots move
+to the dataset which owns the history), and regular snapshot names made
+by znapzend are the same in every dataset. Names are only used as hints
+where to look first. If the origin snapshot of a source clone is not
+found under the expected name on the destination, the destination
+subtree (the parent of the dataset, and a few levels above it, but not
+the pool root) is searched for the same guid.
+
+=item *
+
+Families of datasets under one container (e.g. I<openindiana-*>,
+I<debian-*> and I<freebsd-*> boot environments for a multi-boot system)
+are independent: a clone is linked to its origin only by the origin
+reference at the time it was made, and nothing else is shared. A
+destination dataset is considered a candidate to continue from only if
+it shares a snapshot (by guid) with the source dataset, or if the source
+says that its same-named dataset is a clone of a snapshot of this one
+and the destination has that very snapshot. Datasets of other families
+are left alone, and a new family on a destination which already has others
+is simply sent as a new dataset.
+
+=item *
+
+If a destination dataset is missing and several datasets on the
+destination (under the same parent) are equally good candidates to
+continue from (they share the same newest snapshot with the source
+dataset, e.g. there are several live copies), znapzend can not tell which
+of them is the right one. It refuses to guess and reports an "ambiguous
+layout" error listing those datasets. To resolve it, move the obsolete
+ones away (e.g. B<zfs rename I<dataset> I<dataset>.bak>, such names are
+ignored, see below) or promote the one you want to keep, and run znapzend
+again.
+
+=item *
+
+Destination datasets named like I<name>.bak or I<name>.bak.I<suffix>
+(e.g. old copies which znapzend moved away when it rebased a destination
+dataset, or which you renamed to get them out of the way) are not used as
+candidates to continue from, and a debug message is logged when one is
+skipped. The exception is a family which has a same-named dataset on the
+source (e.g. I<rpool/ROOT/debian.bak>): such datasets are handled like any
+other, and found by origin reference and guid. Such leftovers are still
+searched when looking for the origin snapshot of a clone by guid. A source
+dataset named like that gets an informational log message.
+
+=item *
+
+No particular naming scheme is assumed for datasets of a family, such as
+I<name-N>: the suffix can be anything (a timestamp, a git hash, another
+token), and prefixes of different families may overlap. Datasets are
+related by origin reference and snapshot guids, and names are used only
+as hints.
+
+=back
+
+Example layout, with a recursive backup set (and B<synczbe=on>) configured
+on the container dataset:
+
+    rpool/ROOT                    # container with the znapzend configuration
+    rpool/ROOT/rootfs-1           # OS root filesystem state, cloned as
+                                  #   rootfs-2 during an upgrade
+    rpool/ROOT/rootfs-1/var       # child with data of that OS version
+    rpool/ROOT/rootfs-1/var/pkg   # further (grand) child
+
+After the upgrade B<rpool/ROOT/rootfs-2>, B<rpool/ROOT/rootfs-2/var> and
+B<rpool/ROOT/rootfs-2/var/pkg> are clones of the matching B<rootfs-1>
+datasets. Each dataset is processed separately: the origins are handled
+first, and then each clone on the destination is made from the origin
+snapshot of its own counterpart (and renamed, rebased or promoted as
+described above), so no level is ignored.
+
+Known limitations: the tip alignment (finding the previous environment on
+the destination among siblings) works for datasets directly under the
+container, such as I<rpool/ROOT/zbe-N>, and relates them by the origin
+reference and snapshot guids; for children the origin snapshot of the
+dataset is used instead (its counterpart is found by guid, so it does not
+matter which of the datasets was promoted on either side). Matching by
+guid costs some more B<zfs list> calls, notably for remote destinations.
+
+A child dataset which exists B<only> in the new environment (e.g. appeared
+after some iterations with a rootfs) has no origin to be cloned from.
+It is B<not> sent as a new dataset from scratch unless B<--autoCreation>
+is enabled for the backup set or the run: without it, znapzend logs a
+loud "NEW DATASET NOT REPLICATED" warning, lists it among the errors
+in the summary at the end (so the cleanup of source snapshots of that
+backup set is suspended, as for any failed send), and the rest of the
+datasets are processed as usual.
+
+With B<synczbe=on> and no B<autoCreation>, missing destination datasets
+are created only by cloning (and promoting) from an existing equivalent
+snapshot on the destination, and only if their parent dataset exists there.
+If a parent is replicated but a child fails, they can be out of step until
+the next run.
+
+Datasets with explicit B<synczbe=off> are processed as without this option
+(the legacy default).
 
 =over
 

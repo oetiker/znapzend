@@ -23,6 +23,7 @@ has mandProperties => sub {
     {
         enabled       => 'on|off',
         recursive     => 'on|off',
+        synczbe       => 'on|off',
         src           => '###dataset###',
         src_plan      => '###backupplan###',
         tsformat      => '###tsformat###',
@@ -372,7 +373,7 @@ my $getBackupSet = sub {
         my @backupSets;
 
         for my $backupSet (@{$self->backupSets}){
-            push @backupSets, $backupSet if $backupSet->{enabled} eq 'on';
+            push @backupSets, $backupSet if (defined($backupSet->{enabled}) && $backupSet->{enabled} eq 'on');
         }
         printf STDERR "=== getBackupSet() : got "
             . scalar(@backupSets) . " enabled-only dataset(s) with a local "

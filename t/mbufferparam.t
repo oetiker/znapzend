@@ -47,6 +47,7 @@ sub renderCmd {
                 qr/.*/,                  # snapshot filter
                 undef,                   # lastSnapshotToSee
                 undef,                   # allowDestRollback
+                'off',                   # synczbe
                 $a{srcParam} // '',      # src_mbuffer_param
                 $a{dstParam} // '',      # dst_mbuffer_param
             );
