@@ -799,19 +799,63 @@ tree, install packages or apply patches into the clone, and B<zfs promote>
 it to become the new state of the file system (and the new "owner" of the
 snapshot and clone history) to reboot into. The B<synczbe> option allows
 znapzend to align with such workflow by applying equivalent operations
-to clone and promote datasets on the backup destination. It implies that
-B<sendIntermediate> logic is always enabled for these datasets, because
+to clone and promote datasets on the backup destination.
+
+A few warnings are in order:
+
+=over
+
+=item *
+
+The B<synczbe=on> setting B<does not> imply a B<recursive=on> setting,
+although it inherently relies on that to do useful work. You should set
+it as well on the "container" (like B<rpool/ROOT>) or in its upstream
+dataset which defines your "backup schedule" (like B<rpool> itself
+for this example, although usually you would have better-targeted
+locations) on the source system.
+
+Compared to operation without the setting, B<synczbe=on> only changes
+the processing order of the dataset list selected recursively with
+B<zfs list -r> so that clone origins are handled first.
+
+=item *
+
+The B<synczbe=on> setting should be configured on source as close as
+possible to the datasets which comprise a ZFS Boot Environment "family"
+(like B<rpool/ROOT/rootfs*> datasets related by cloning as an operating
+system is upgraded over time), so the setting should typically be
+configured on their "container" (like B<rpool/ROOT>) to avoid the
+impact of the implied points below on common singular datasets.
+
+The B<synczbe=on> setting B<may> be set on a "container" which is not
+the same source dataset which defines your "backup schedule", but an
+intermediate one.
+
+=item *
+
+The B<synczbe=on> setting configured on source datasets does imply that
+the B<sendIntermediate> logic is always enabled for these datasets, because
 the snapshot naming patterns of OS tools should not match those created
 and automatically removed by B<znapzend> for usual iterative operations.
+
 Such snapshots are sent to the destination, but are not removed by the
 retention policy of B<znapzend> (it only handles names matching its own
 patterns). This applies to snapshots made by any other tool or by hand,
-and they are kept on both the source and the destination until you remove
-them; if they are numerous, also clean up the clones they belong to, as
-a snapshot which is the origin of a clone can not be destroyed by itself.
+and they are kept on both the source and the destination until B<you>
+remove them; if they are numerous, you may also have to clean up the
+clones they belong to (being their origins), as a snapshot which is the
+origin of a clone dataset can not be destroyed by itself.
+
+=item *
+
+It also implies that a limited form of B<autoCreation> logic is always
+enabled for destination datasets, as long as they appear as a ZFS clone
+from an existing (earlier backed-up) dataset in the ZBE family.
+
+=back
 
 In detail, for datasets with B<synczbe=on> znapzend will (see also
-B<contrib/synczbe> script in the source code for a manual variant):
+B<contrib/synczbe> script in the source code for a shell prototype):
 
 =over
 
@@ -950,20 +994,24 @@ reference and snapshot guids; for children the origin snapshot of the
 dataset is used instead (its counterpart is found by guid, so it does not
 matter which of the datasets was promoted on either side). Matching by
 guid costs some more B<zfs list> calls, notably for remote destinations.
-A child which exists only in the new
-environment (e.g. appeared after some iterations with a rootfs) has no
-origin to be cloned from. It is B<not> sent as a new dataset from scratch
-unless B<--autoCreation> is enabled for the backup set or the run:
-without it, znapzend logs a loud "NEW DATASET NOT REPLICATED" warning,
-lists it among the errors in the summary at the end (so the cleanup of
-source snapshots of that backup set is suspended, as for any failed send),
-and the rest of the datasets are processed as usual. With B<synczbe=on>
-and no B<autoCreation>, missing destination datasets are created only by
-cloning (and promoting) from an existing equivalent snapshot on the
-destination, and only if their parent dataset exists there. If a parent
-is replicated but a child fails, they can be out of step until the next
-run. Datasets with B<synczbe=off> (the default) are processed as without
-this option.
+
+A child dataset which exists B<only> in the new environment (e.g. appeared
+after some iterations with a rootfs) has no origin to be cloned from.
+It is B<not> sent as a new dataset from scratch unless B<--autoCreation>
+is enabled for the backup set or the run: without it, znapzend logs a
+loud "NEW DATASET NOT REPLICATED" warning, lists it among the errors
+in the summary at the end (so the cleanup of source snapshots of that
+backup set is suspended, as for any failed send), and the rest of the
+datasets are processed as usual.
+
+With B<synczbe=on> and no B<autoCreation>, missing destination datasets
+are created only by cloning (and promoting) from an existing equivalent
+snapshot on the destination, and only if their parent dataset exists there.
+If a parent is replicated but a child fails, they can be out of step until
+the next run.
+
+Datasets with explicit B<synczbe=off> are processed as without this option
+(the legacy default).
 
 =over
 
