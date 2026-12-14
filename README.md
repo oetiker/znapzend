@@ -632,7 +632,10 @@ A new child dataset which has no origin to be cloned from (e.g. something
 like a `rpool/ROOT/rootfs-8/opt` introduced after some iterations about
 OS upgrade and disk layout) is not arbitrarily sent as a new dataset from
 scratch unless `--autoCreation` is enabled. In that case it is reported
-with a loud warning and listed among the errors in the end-of-run summary.
+with a loud warning and listed separately from errors in the end-of-run
+warning summary. This warning alone does not count as a failed send or suspend
+destination or source snapshot cleanup; unrelated transfer errors still follow
+the normal cleanup rules.
 
 In case you tinkered with ZFS attributes that store ZnapZend retention
 policies, or potentially if you have a severe version mismatch of ZnapZend

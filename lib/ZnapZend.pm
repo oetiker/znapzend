@@ -569,6 +569,7 @@ my $sendRecvCleanup = sub {
     my @snapshots;
     my $toDestroy;
     my @sendFailed; # List of messages about failed sends
+    my @sendWarnings; # List of warnings that do not prevent cleanup
     my $startTime = time;
     $self->zLog->info('starting work on backupSet ' . $backupSet->{src});
 
@@ -1034,13 +1035,12 @@ my $sendRecvCleanup = sub {
                     if (my $err = $@){
                         if ($self->zZfs->isSynczbeNotCreated($err)) {
                             # Loudly report a new dataset which was not created from scratch
-                            # because autoCreation is off; listed in the end summary of errors.
+                            # because autoCreation is off, without treating it as a failed send.
                             my $m = (blessed $err && $err->can('message')) ? $err->message : "$err";
                             $m =~ s/^NOT CREATED\(synczbe\): //;
                             $m = "WARNING: synczbe: NEW DATASET NOT REPLICATED: $m";
                             $self->zLog->warn($m);
-                            $thisSendFailed = 1;
-                            push (@sendFailed, $m);
+                            push @sendWarnings, $srcDataSet . ' -> ' . $backupSet->{$dst} . ": $m";
                         }
                         elsif (($backupSet->{synczbe} // 'off') eq 'on' && $self->zZfs->isSynczbeDeferred($err)) {
                             $self->zLog->debug("sendRecvCleanup(): synczbe: postponing $srcDataSet until its origin is on destination: " . (blessed $err ? $err->message : $err));
@@ -1235,6 +1235,16 @@ my $sendRecvCleanup = sub {
             } else {
                 warn "Problem starting $mailprog to send a copy of the report above to " . $self->mailErrorSummaryTo . " - $!\n";
             }
+        }
+    }
+
+    if (scalar(@sendWarnings) > 0) {
+        my $warnline = 'WARNING: ' . scalar(@sendWarnings) .
+            ' synczbe warning(s) for ' . $backupSet->{src} .
+            '; these warnings alone do not suspend cleanup:';
+        $self->zLog->warn($warnline);
+        for my $warning (@sendWarnings) {
+            $self->zLog->warn(' +-->   ' . $warning);
         }
     }
 

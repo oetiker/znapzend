@@ -33,25 +33,24 @@ znapzend (0.23.7) UNRELEASED; urgency=medium
   * Introduced a `synczbe` option which can be enabled in a per-dataset
     backup schedule (likely recursively) to propagate results of OS and
     container boot environment life cycle workflows based on ZFS dataset
-    cloning and promotion (including `zoned` property handling on the
-    destination, renaming or rebasing of existing destination datasets,
-    seed snapshots for new clones, processing of clone origins first,
-    retry of clones postponed until their origin is on the destination,
-    matching of snapshots by guid so that independent families of
-    environments (and promotion on either side) are handled correctly,
-    refusal of ambiguous destination layouts with an explanation,
-    refusal (with a loud warning listed among the errors) to send a new
-    child dataset without an origin as a new dataset from scratch unless
-    autoCreation is enabled (creating by clone is still done),
+    cloning and promotion, including multiple nuances: `zoned` property
+    handling on the destination; renaming or rebasing of existing destination
+    datasets; seed snapshots for new clones; processing of clone origins
+    first; retry of clones postponed until their origin is on the destination;
+    matching of snapshots by guid so that independent families of boot
+    environments (and promotion on either side) are handled correctly;
+    refusal of ambiguous destination layouts with an explanation;
+    refusal to send a new child dataset without an origin as a new dataset
+    from scratch unless `autoCreation` is enabled (creating by clone is
+    still done) happens with a loud warning listed in the end of backup
+    set handling separately from errors, and without suspending cleanup;
     ignoring of ".bak" leftovers on the destination (unless the source
-    has such a name too, and then it is handled like any other dataset;
-    no dataset naming scheme is assumed), and
-    documentation and tests for environments with child datasets)
-    #503 -- @jimklimov
-  * Fixed `synczbe` recovery for nested boot-environment children by
-    finding matching history throughout the configured destination
-    tree and using origin-aware receives when recreating empty
-    destination clones. #503 -- @jimklimov
+    has such a name too, and then it is handled like any other dataset --
+    no dataset naming scheme is assumed); support for nested children of
+    boot environments by finding matching history throughout the configured
+    destination tree and using origin-aware receives when recreating empty
+    destination clones; complete with documentation and tests for boot
+    environments with child datasets. #503 -- @jimklimov
 
  -- github-actions[bot] <github-actions[bot]@users.noreply.github.com>  Mon, 06 Jul 2026 19:52:39 +0000
 
