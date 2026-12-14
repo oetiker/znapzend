@@ -386,6 +386,9 @@ and note that other options may be problematic long-term if actually used
 by the receiving server, e.g.:
 `refreservation,refquota,quota,reservation,encryption`
 
+For the `synczbe` feature, you may additionally want your destination to
+`zfs allow` at least the `clone,promote,snapshot` operations.
+
 Generally, check the ZnapZend service (or manual run) logs for any errors
 and adapt the dataset permissions on the destination pool to satisfy its
 implementation specifics.
