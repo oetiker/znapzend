@@ -818,6 +818,10 @@ Compared to operation without the setting, B<synczbe=on> only changes
 the processing order of the dataset list selected recursively with
 B<zfs list -r> so that clone origins are handled first.
 
+You would see a non-fatal warning when B<synczbe> is enabled but the
+effective B<recursive> setting is not B<on>, because child datasets
+with actual boot environments are not processed by that backup set.
+
 =item *
 
 The B<synczbe=on> setting should be configured on source as close as

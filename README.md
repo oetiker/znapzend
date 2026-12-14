@@ -626,7 +626,12 @@ longer expose a "last-common snapshot" and this causes an error like
 With `synczbe`, a boot environment with children (e.g. `rpool/ROOT/rootfs-1`,
 `rpool/ROOT/rootfs-1/var` and `rpool/ROOT/rootfs-1/var/pkg`) is handled
 dataset by dataset: clones are made from their origins' counterparts on the
-destination, origins first. See the `znapzendzetup` manual for details.
+destination, origins first. This requires `recursive=on` for the backup set;
+`synczbe` does not enable recursion by itself. Without it, child datasets
+(including child boot environments and their descendants) are not processed
+by this backup set, and znapzend reports a non-fatal warning. The effective
+`recursive` setting may be inherited from a parent dataset. See the
+`znapzendzetup` manual for details.
 
 A new child dataset which has no origin to be cloned from (e.g. something
 like a `rpool/ROOT/rootfs-8/opt` introduced after some iterations about

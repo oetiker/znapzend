@@ -39,8 +39,13 @@ use ZnapZend;
 
 {
     package ZnapZendTest::ZFS;
-    sub new { bless { snapshotQueries => [], destroyed => [] }, shift }
+    sub new { bless { snapshotQueries => [], destroyed => [], propertyQueries => [] }, shift }
     sub dataSetExists { return $_[1] eq 'backup/ROOT' }
+    sub getDataSetProperties {
+        my ($self, @args) = @_;
+        push @{$self->{propertyQueries}}, \@args;
+        return $self->{effectiveProperties} || [];
+    }
     sub sendRecvSnapshots { die "NOT CREATED(synczbe): new child has no origin; autoCreation is not enabled\n" }
     sub isSynczbeNotCreated { return "$_[1]" =~ /^NOT CREATED\(synczbe\):/ }
     sub isSynczbeDeferred { return 0 }
@@ -89,12 +94,27 @@ is_deeply($zfs->{destroyed}, [['tank/ROOT/newchild@old']],
 ok((grep { $_ eq 'backup/ROOT/newchild' } @{$zfs->{snapshotQueries}}),
     'destination cleanup is still considered after a synczbe warning');
 my $messages = join "\n", @{$log->{messages}};
-like($messages, qr/^WARNING: 1 synczbe warning\(s\) for tank\/ROOT\/newchild; these warnings alone do not suspend cleanup:$/m,
+like($messages, qr/^WARNING: 2 synczbe warning\(s\) for tank\/ROOT\/newchild; these warnings alone do not suspend cleanup:$/m,
     'synczbe omission is listed in a distinct warning summary');
 like($messages, qr{tank/ROOT/newchild -> backup/ROOT/newchild:},
     'synczbe warning identifies the affected destination');
+like($messages, qr{tank/ROOT/newchild: synczbe is enabled but recursive is not on; child datasets, including boot environments, will not be processed by this backup set\. Enable recursive=on \(locally or through an inherited setting\)\.},
+    'synczbe without recursion warns that child boot environments will not be processed');
 unlike($messages, qr/ERROR:|send task\(s\) failed/,
     'synczbe omission is not reported as a send error');
+
+$log->{messages} = [];
+$backupSet->{recursive} = undef;
+$zfs->{effectiveProperties} = [{
+    src => 'tank/ROOT/newchild',
+    recursive => 'on',
+}];
+$ZnapZend::sendRecvCleanup->($znapzend, $backupSet, time);
+$messages = join "\n", @{$log->{messages}};
+unlike($messages, qr/recursive is not on/,
+    'inherited recursive=on prevents the child boot environment warning');
+is_deeply($zfs->{propertyQueries}->[-1], ['tank/ROOT/newchild', 0, 1],
+    'effective recursive setting is checked with inherited properties enabled');
 
 done_testing();
 

@@ -573,6 +573,31 @@ my $sendRecvCleanup = sub {
     my $startTime = time;
     $self->zLog->info('starting work on backupSet ' . $backupSet->{src});
 
+    if (($backupSet->{synczbe} // 'off') eq 'on') {
+        my $recursive = $backupSet->{recursive};
+        if (!defined($recursive)) {
+            my $effectiveProperties = eval {
+                $self->zZfs->getDataSetProperties($backupSet->{src}, 0, 1);
+            };
+            if ($@) {
+                $self->zLog->debug("sendRecvCleanup(): could not resolve inherited recursive setting for $backupSet->{src}: $@");
+            } elsif ($effectiveProperties && ref($effectiveProperties) eq 'ARRAY') {
+                for my $properties (@$effectiveProperties) {
+                    next if $properties->{src} ne $backupSet->{src};
+                    $recursive = $properties->{recursive};
+                    last;
+                }
+            }
+        }
+
+        if (($recursive // 'off') ne 'on') {
+            push @sendWarnings, $backupSet->{src}
+                . ": synczbe is enabled but recursive is not on; "
+                . "child datasets, including boot environments, will not be processed by this backup set. "
+                . "Enable recursive=on (locally or through an inherited setting).";
+        }
+    }
+
     #get all sub datasets of source filesystem; need to send them all individually if recursive
     my $srcSubDataSets = $backupSet->{recursive} eq 'on'
         ? $self->zZfs->listSubDataSets($backupSet->{src}) : [ $backupSet->{src} ];
